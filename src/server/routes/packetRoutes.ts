@@ -1,5 +1,6 @@
 import express from 'express';
 import packetLogService from '../services/packetLogService.js';
+import radioDebugLogService from '../services/radioDebugLogService.js';
 import databaseService from '../../services/database.js';
 import { logger } from '../../utils/logger.js';
 import { RequestHandler } from 'express';
@@ -11,7 +12,7 @@ import type { NodeTransportClass } from '../../utils/nodeTransport.js';
 import { requirePermission } from '../auth/authMiddleware.js';
 import { requireDeviceSourcePermission, getDeviceSourceTarget } from '../utils/deviceSourcePermission.js';
 import { loadNodeViewAccess } from '../utils/nodeEnhancer.js';
-import { isMeshCoreManager } from '../sourceManagerTypes.js';
+import { isMeshCoreManager, isMeshtasticManager, getPrimaryMeshtasticManager } from '../sourceManagerTypes.js';
 import { isAnyMeshCoreSourceType } from '../../utils/nodeTypeCategory.js';
 import { meshcoreNodeKey } from '../utils/protocolRows.js';
 import { nodeNumFromPubkey } from '../../utils/meshcoreNodeNum.js';
@@ -19,11 +20,74 @@ import meshcorePacketLogService from '../services/meshcorePacketLogService.js';
 import { runTrafficReplay, TrafficReplayUnavailableError } from '../services/trafficManagementReplayService.js';
 import { loadMqttConsentHiddenSet, dropPacketsNamingHiddenNodes } from '../utils/mqttConsentVisibility.js';
 import type { PacketVisibility } from '../../db/repositories/packetLog.js';
+import type {
+  DebugDecryptStatusFilter,
+  DebugFrameCategory,
+  RadioDebugLogFilterOptions,
+} from '../../db/repositories/radioDebugLog.js';
 
 /** Normalize a `since` timestamp to milliseconds (auto-detect seconds vs ms) */
 function normalizeSinceToMs(value: string): number {
   const n = parseInt(value, 10);
   return n < 10_000_000_000 ? n * 1000 : n;
+}
+
+function parseDebugLogFilters(req: express.Request, sourceId?: string): RadioDebugLogFilterOptions {
+  const frame_type = typeof req.query.frame_type === 'string' && req.query.frame_type.trim()
+    ? req.query.frame_type.trim()
+    : undefined;
+  const rawCategory = req.query.frame_category;
+  const frame_category: DebugFrameCategory | undefined =
+    rawCategory === 'packets' || rawCategory === 'firmware' || rawCategory === 'control' || rawCategory === 'tx'
+      ? rawCategory
+      : undefined;
+  const direction: 'rx' | 'tx' | undefined =
+    req.query.direction === 'rx' || req.query.direction === 'tx' ? req.query.direction : undefined;
+  const min_level_raw = req.query.min_level !== undefined && req.query.min_level !== ''
+    ? parseInt(req.query.min_level as string, 10)
+    : undefined;
+  const log_source = typeof req.query.log_source === 'string' && req.query.log_source.trim()
+    ? req.query.log_source.trim().slice(0, 64)
+    : undefined;
+  const portnum_raw = req.query.portnum !== undefined && req.query.portnum !== ''
+    ? parseInt(req.query.portnum as string, 10)
+    : undefined;
+  const node_raw = req.query.node !== undefined && req.query.node !== ''
+    ? parseInt(req.query.node as string, 10)
+    : undefined;
+  const rawDecrypt = req.query.decrypt_status;
+  const decrypt_status: DebugDecryptStatusFilter | undefined =
+    rawDecrypt === 'node' || rawDecrypt === 'server' || rawDecrypt === 'encrypted' || rawDecrypt === 'decoded' || rawDecrypt === 'tx'
+      ? rawDecrypt
+      : undefined;
+  const since = req.query.since ? normalizeSinceToMs(req.query.since as string) : undefined;
+  const until = req.query.until ? normalizeSinceToMs(req.query.until as string) : undefined;
+  const sort: 'asc' | 'desc' | undefined = req.query.sort === 'asc' ? 'asc' : req.query.sort === 'desc' ? 'desc' : undefined;
+  const search = typeof req.query.search === 'string'
+    ? (req.query.search.trim().slice(0, 200) || undefined)
+    : undefined;
+
+  return {
+    sourceId,
+    frame_type,
+    frame_category,
+    direction,
+    min_level: Number.isFinite(min_level_raw as number) ? min_level_raw : undefined,
+    log_source,
+    portnum: Number.isFinite(portnum_raw as number) ? portnum_raw : undefined,
+    node: Number.isFinite(node_raw as number) ? node_raw : undefined,
+    decrypt_status,
+    since,
+    until,
+    sort,
+    search,
+  };
+}
+
+interface PacketAuthenticatedRequest extends express.Request {
+  isAdmin?: boolean;
+  canReadConfig?: boolean;
+  scopedSourceId?: string;
 }
 
 const router = express.Router();
@@ -69,6 +133,7 @@ const requirePacketPermissions: RequestHandler = async (req, res, next) => {
       (req as any).isAdmin = true;
       (req as any).allowedChannels = new Set<number>([0, 1, 2, 3, 4, 5, 6, 7]);
       (req as any).canReadMessages = true;
+      (req as PacketAuthenticatedRequest).canReadConfig = true;
       return next();
     }
 
@@ -89,6 +154,7 @@ const requirePacketPermissions: RequestHandler = async (req, res, next) => {
     (req as any).isAdmin = false;
     (req as any).allowedChannels = getAllowedChannels(permissions);
     (req as any).canReadMessages = permissions.messages?.read === true;
+    (req as PacketAuthenticatedRequest).canReadConfig = permissions.configuration?.read === true;
 
     // Also check channel database permissions for virtual channels
     if (userId !== null) {
@@ -142,6 +208,8 @@ router.get('/', requirePacketPermissions, async (req, res) => {
     const search = typeof req.query.search === 'string'
       ? (req.query.search.trim().slice(0, 200) || undefined)
       : undefined;
+    const include_debug = req.query.include_debug === 'false' ? false : undefined;
+    const sort: 'asc' | 'desc' | undefined = req.query.sort === 'asc' ? 'asc' : req.query.sort === 'desc' ? 'desc' : undefined;
 
     const isAdmin = (req as any).isAdmin;
     const allowedChannels = (req as any).allowedChannels as Set<number>;
@@ -160,7 +228,9 @@ router.get('/', requirePacketPermissions, async (req, res) => {
       relay_node,
       transport_mechanism,
       sourceId,
-      search
+      search,
+      include_debug,
+      sort,
     });
 
     // Filter packets by channel and message permissions
@@ -181,7 +251,8 @@ router.get('/', requirePacketPermissions, async (req, res) => {
       relay_node,
       transport_mechanism,
       sourceId,
-      search
+      search,
+      include_debug
     });
 
     res.json({
@@ -205,9 +276,9 @@ router.get('/', requirePacketPermissions, async (req, res) => {
 router.get('/stats', requirePacketPermissions, async (req, res) => {
   try {
     const sourceId = (req as any).scopedSourceId as string | undefined;
-    const total = await packetLogService.getPacketCountAsync({ sourceId });
-    const encrypted = await packetLogService.getPacketCountAsync({ encrypted: true, sourceId });
-    const decoded = await packetLogService.getPacketCountAsync({ encrypted: false, sourceId });
+    const total = await packetLogService.getPacketCountAsync({ sourceId, include_debug: false });
+    const encrypted = await packetLogService.getPacketCountAsync({ encrypted: true, sourceId, include_debug: false });
+    const decoded = await packetLogService.getPacketCountAsync({ encrypted: false, sourceId, include_debug: false });
 
     res.json({
       total,
@@ -215,7 +286,11 @@ router.get('/stats', requirePacketPermissions, async (req, res) => {
       decoded,
       maxCount: await packetLogService.getMaxCount(),
       maxAgeHours: await packetLogService.getMaxAgeHours(),
-      enabled: await packetLogService.isEnabled()
+      enabled: await packetLogService.isEnabled(),
+      debugMode: await radioDebugLogService.isEnabled(),
+      debugLogCount: await radioDebugLogService.getLogCountAsync({ sourceId }),
+      debugLogMaxCount: await radioDebugLogService.getMaxCount(),
+      debugLogMaxAgeHours: await radioDebugLogService.getMaxAgeHours(),
     });
   } catch (error) {
     logger.error('❌ Error fetching packet stats:', error);
@@ -592,6 +667,8 @@ router.get('/export', requirePacketPermissions, async (req, res) => {
     const since = req.query.since ? normalizeSinceToMs(req.query.since as string) : undefined;
     const relay_node = req.query.relay_node === 'unknown' ? 'unknown' as const : req.query.relay_node ? parseInt(req.query.relay_node as string, 10) : undefined;
     const transport_mechanism = req.query.transport_mechanism !== undefined ? parseInt(req.query.transport_mechanism as string, 10) : undefined;
+    const include_debug = req.query.include_debug === 'false' ? false : undefined;
+    const sort: 'asc' | 'desc' | undefined = req.query.sort === 'asc' ? 'asc' : req.query.sort === 'desc' ? 'desc' : undefined;
 
     const isAdmin = (req as any).isAdmin;
     const allowedChannels = (req as any).allowedChannels as Set<number>;
@@ -611,7 +688,9 @@ router.get('/export', requirePacketPermissions, async (req, res) => {
       since,
       relay_node,
       transport_mechanism,
-      sourceId
+      sourceId,
+      include_debug,
+      sort,
     });
 
     // Filter packets by channel and message permissions
@@ -648,6 +727,135 @@ router.get('/export', requirePacketPermissions, async (req, res) => {
     logger.debug(`📥 Exported ${packets.length} packets to ${filename}`);
   } catch (error) {
     logger.error('❌ Error exporting packets:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+/**
+ * GET /api/packets/debug-logs
+ * Get FromRadio / ToRadio / LogRecord device debug stream
+ * IMPORTANT: Must be registered before /:id route
+ */
+router.get('/debug-logs', requirePacketPermissions, async (req, res) => {
+  try {
+    const authReq = req as PacketAuthenticatedRequest;
+    const isAdmin = authReq.isAdmin === true;
+    const canReadConfig = authReq.canReadConfig === true;
+    if (!isAdmin && !canReadConfig) {
+      return res.status(403).json({
+        error: 'Forbidden',
+        message: 'You need configuration:read permission or admin access to view device debug logs',
+      });
+    }
+
+    const offset = req.query.offset ? Math.max(0, parseInt(req.query.offset as string, 10) || 0) : 0;
+    const maxCount = await radioDebugLogService.getMaxCount();
+    const rawLimit = req.query.limit ? parseInt(req.query.limit as string, 10) : 200;
+    const limit = Math.min(Math.max(1, Number.isFinite(rawLimit) ? rawLimit : 200), maxCount);
+
+    const sourceId = authReq.scopedSourceId;
+    const filterOpts = parseDebugLogFilters(req, sourceId);
+
+    const [logs, total, frameTypes, enabled, maxAgeHours] = await Promise.all([
+      radioDebugLogService.getLogsAsync({ ...filterOpts, offset, limit }),
+      radioDebugLogService.getLogCountAsync(filterOpts),
+      radioDebugLogService.getDistinctFrameTypesAsync(sourceId),
+      radioDebugLogService.isEnabled(),
+      radioDebugLogService.getMaxAgeHours(),
+    ]);
+
+    const rawMgr = sourceId
+      ? sourceManagerRegistry.getManager(sourceId)
+      : getPrimaryMeshtasticManager(sourceManagerRegistry);
+    const mtMgr = rawMgr && isMeshtasticManager(rawMgr) ? rawMgr : undefined;
+    const secCfg = mtMgr?.getCurrentConfig?.()?.deviceConfig?.security;
+    const nodeDebugLogApiEnabled = typeof secCfg?.debugLogApiEnabled === 'boolean'
+      ? secCfg.debugLogApiEnabled
+      : null;
+
+    res.json({
+      logs,
+      total,
+      offset,
+      limit,
+      maxCount,
+      maxAgeHours,
+      enabled,
+      frameTypes,
+      nodeDebugLogApiEnabled,
+    });
+  } catch (error) {
+    logger.error('❌ Error fetching radio debug logs:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+/**
+ * GET /api/packets/debug-logs/export
+ * Export radio debug logs as JSONL
+ */
+router.get('/debug-logs/export', requirePacketPermissions, async (req, res) => {
+  try {
+    const authReq = req as PacketAuthenticatedRequest;
+    const isAdmin = authReq.isAdmin === true;
+    const canReadConfig = authReq.canReadConfig === true;
+    if (!isAdmin && !canReadConfig) {
+      return res.status(403).json({
+        error: 'Forbidden',
+        message: 'You need configuration:read permission or admin access to export device debug logs',
+      });
+    }
+
+    const sourceId = authReq.scopedSourceId;
+    const maxCount = await radioDebugLogService.getMaxCount();
+    const filterOpts = parseDebugLogFilters(req, sourceId);
+
+    const logs = await radioDebugLogService.getLogsAsync({
+      ...filterOpts,
+      offset: 0,
+      limit: maxCount,
+    });
+
+    const timestamp = new Date().toISOString().replace(/[:.]/g, '-').substring(0, 19);
+    const filename = `radio-debug-log-${timestamp}.jsonl`;
+    res.setHeader('Content-Type', 'application/x-ndjson');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    for (const row of logs) {
+      res.write(JSON.stringify(row) + '\n');
+    }
+    res.end();
+  } catch (error) {
+    logger.error('❌ Error exporting radio debug logs:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+/**
+ * DELETE /api/packets/debug-logs
+ * Clear radio debug logs (admin only)
+ */
+router.delete('/debug-logs', requirePacketPermissions, async (req, res) => {
+  try {
+    const authReq = req as PacketAuthenticatedRequest;
+    const user = req.user;
+    if (!(user?.isAdmin ?? false) || !user) {
+      return res.status(403).json({
+        error: 'Forbidden',
+        message: 'Only administrators can clear device debug logs',
+      });
+    }
+    const sourceId = authReq.scopedSourceId;
+    const deletedCount = await radioDebugLogService.clearLogsAsync(sourceId);
+    void databaseService.auditLogAsync(
+      user.id,
+      'radio_debug_logs_cleared',
+      'packetmonitor',
+      `Cleared ${deletedCount} radio debug log entries`,
+      req.ip || null,
+    );
+    res.json({ message: 'Radio debug logs cleared successfully', deletedCount });
+  } catch (error) {
+    logger.error('❌ Error clearing radio debug logs:', error);
     res.status(500).json({ error: 'Internal server error' });
   }
 });

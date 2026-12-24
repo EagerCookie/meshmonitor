@@ -99,6 +99,17 @@ export class PacketLogRepository extends BaseRepository {
   }
 
   /**
+   * Exclude packets captured solely under verbose debug mode (replays, duplicates,
+   * phantom internal, local ADMIN/ROUTING) from analytics and mesh-health aggregates.
+   */
+  private nonDebugOnlyCondition(colPrefix: '' | 'pl.' | 'p.' = ''): SQL {
+    const c = sql.raw(`${colPrefix}is_debug_only`);
+    return this.isSQLite()
+      ? sql`(${c} IS NULL OR ${c} = 0)`
+      : sql`(${c} IS NULL OR ${c} = false)`;
+  }
+
+  /**
    * SQL twin of `filterPacketsByPermissions` (server/routes/packetPermissions.ts)
    * for aggregate counts, which can't filter rows in memory. A row counts when
    * it is encrypted, OR it is a text DM and the caller can read messages, OR it
@@ -125,9 +136,10 @@ export class PacketLogRepository extends BaseRepository {
    */
   private buildPacketLogWhere(options: PacketLogFilterOptions): { conditions: any[]; } {
     const conditions: any[] = [];
-    const { portnum, from_node, to_node, channel, encrypted, since, relay_node, transport_mechanism, transportClass, sourceId, untilTs, untilId, search } = options;
+    const { portnum, from_node, to_node, channel, encrypted, since, relay_node, transport_mechanism, transportClass, sourceId, untilTs, untilId, search, include_debug } = options;
 
     if (options.visibility) conditions.push(this.packetVisibilityCondition(options.visibility, 'pl.'));
+    if (include_debug === false) conditions.push(this.nonDebugOnlyCondition('pl.'));
 
     if (sourceId !== undefined) conditions.push(sql`pl.${sql.identifier('sourceId')} = ${sourceId}`);
     // Keyset cursor — mirrors ORDER BY pl.timestamp DESC, pl.id DESC so paging never
@@ -186,6 +198,7 @@ export class PacketLogRepository extends BaseRepository {
       // Booleans arrive as 0/1 on SQLite/MySQL and true/false on PG — coerce,
       // but preserve NULL (= unknown, pre-2.8) rather than folding it to false. (#3923)
       xeddsa_signed: row.xeddsa_signed == null ? null : Boolean(row.xeddsa_signed),
+      is_debug_only: row.is_debug_only == null ? false : Boolean(row.is_debug_only),
       // PostgreSQL lowercases unquoted aliases — normalize for frontend
       from_node_longName: row.from_node_longName ?? row.from_node_longname ?? null,
       to_node_longName: row.to_node_longName ?? row.to_node_longname ?? null,
@@ -230,6 +243,9 @@ export class PacketLogRepository extends BaseRepository {
       // Only write the spoof flag when set (see messages insert rationale). (#2584)
       if (packet.spoof_suspected) {
         values.spoof_suspected = true;
+      }
+      if (packet.is_debug_only) {
+        values.is_debug_only = true;
       }
       if (sourceId) {
         values.sourceId = sourceId;
@@ -317,9 +333,12 @@ export class PacketLogRepository extends BaseRepository {
    * Get packet logs with optional filters and pagination
    */
   async getPacketLogs(options: PacketLogFilterOptions & { offset?: number; limit?: number }): Promise<DbPacketLog[]> {
-    const { offset = 0, limit = 100 } = options;
+    const { offset = 0, limit = 100, sort } = options;
     const { conditions } = this.buildPacketLogWhere(options);
     const whereClause = this.combineConditions(conditions);
+    const orderClause = sort === 'asc'
+      ? sql`ORDER BY pl.timestamp ASC, pl.id ASC`
+      : sql`ORDER BY pl.timestamp DESC, pl.id DESC`;
 
     try {
       const longName = this.col('longName');
@@ -335,7 +354,7 @@ export class PacketLogRepository extends BaseRepository {
         LEFT JOIN nodes from_nodes ON pl.from_node = from_nodes.${nodeNum} AND pl.${sourceIdCol} = from_nodes.${sourceIdCol}
         LEFT JOIN nodes to_nodes ON pl.to_node = to_nodes.${nodeNum} AND pl.${sourceIdCol} = to_nodes.${sourceIdCol}
         WHERE ${whereClause}
-        ORDER BY pl.timestamp DESC, pl.id DESC LIMIT ${limit} OFFSET ${offset}
+        ${orderClause} LIMIT ${limit} OFFSET ${offset}
       `;
 
       const rows = await this.executeQuery(joinQuery);
@@ -560,6 +579,7 @@ export class PacketLogRepository extends BaseRepository {
       const conditions: any[] = [
         sql`timestamp >= ${since}`,
         sql`NOT (from_node = ${ln} AND to_node = ${ln})`,
+        this.nonDebugOnlyCondition(''),
       ];
       if (sourceId !== undefined) conditions.push(sql`${sql.identifier('sourceId')} = ${sourceId}`);
       const whereClause = this.combineConditions(conditions);
@@ -598,6 +618,7 @@ export class PacketLogRepository extends BaseRepository {
       const conditions = [
         sql`timestamp >= ${cutoff}`,
         sql`${sql.identifier('sourceId')} = ${sourceId}`,
+        this.nonDebugOnlyCondition(''),
       ];
       const whereClause = this.combineConditions(conditions);
 
@@ -646,6 +667,7 @@ export class PacketLogRepository extends BaseRepository {
       const conditions: any[] = [
         sql`p.timestamp >= ${since}`,
         sql`NOT (p.from_node = ${ln} AND p.to_node = ${ln})`,
+        this.nonDebugOnlyCondition('p.'),
       ];
       if (sourceId !== undefined) conditions.push(sql`p.${sql.identifier('sourceId')} = ${sourceId}`);
       const whereClause = this.combineConditions(conditions);
@@ -680,7 +702,7 @@ export class PacketLogRepository extends BaseRepository {
     const { since, limit = 10, portnum, sourceId, transportClass, visibility } = options || {};
 
     try {
-      const conditions: any[] = [];
+      const conditions: any[] = [this.nonDebugOnlyCondition('pl.')];
       if (sourceId !== undefined) conditions.push(sql`pl.${sql.identifier('sourceId')} = ${sourceId}`);
       if (since !== undefined) conditions.push(sql`pl.timestamp >= ${since}`);
       if (portnum !== undefined) conditions.push(sql`pl.portnum = ${portnum}`);
@@ -737,7 +759,7 @@ export class PacketLogRepository extends BaseRepository {
     const { since, from_node, sourceId, transportClass, visibility } = options || {};
 
     try {
-      const conditions: any[] = [];
+      const conditions: any[] = [this.nonDebugOnlyCondition('')];
       if (sourceId !== undefined) conditions.push(sql`${sql.identifier('sourceId')} = ${sourceId}`);
       if (since !== undefined) conditions.push(sql`timestamp >= ${since}`);
       if (from_node !== undefined) conditions.push(sql`from_node = ${from_node}`);
@@ -808,6 +830,7 @@ export class PacketLogRepository extends BaseRepository {
       isNotNull(packetLog.hop_limit),
       isNotNull(packetLog.hop_start),
       gt(packetLog.hop_start, 0),
+      this.nonDebugOnlyCondition(''),
     ];
     if (q.sourceIds) {
       conditions.push(inArray(packetLog.sourceId, q.sourceIds));
@@ -885,6 +908,7 @@ export class PacketLogRepository extends BaseRepository {
       eq(packetLog.direction, 'rx'),
       gte(packetLog.timestamp, q.since),
       isNotNull(packetLog.packet_id),
+      this.nonDebugOnlyCondition(''),
     ];
 
     try {
@@ -951,6 +975,7 @@ export class PacketLogRepository extends BaseRepository {
         sql`pl.${sql.identifier('sourceId')} = ${q.sourceId}`,
         sql`pl.timestamp >= ${q.since}`,
         sql`(pl.direction IS NULL OR pl.direction <> ${'tx'})`,
+        this.nonDebugOnlyCondition('pl.'),
       ];
       if (q.localNodeNum !== undefined && q.localNodeNum !== null) {
         conditions.push(sql`pl.from_node <> ${q.localNodeNum}`);
@@ -1053,7 +1078,10 @@ export class PacketLogRepository extends BaseRepository {
     before?: { timestamp: number; id: number };
   }): Promise<TrafficReplayScanRow[]> {
     const { packetLog } = this.tables;
-    const conditions: SQL[] = [eq(packetLog.sourceId, q.sourceId)];
+    const conditions: SQL[] = [
+      eq(packetLog.sourceId, q.sourceId),
+      this.nonDebugOnlyCondition(''),
+    ];
     if (q.before) {
       conditions.push(
         or(
@@ -1150,6 +1178,10 @@ export interface PacketLogFilterOptions {
   visibility?: PacketVisibility;
   /** Free-text substring match across payload_preview + metadata (#4958). */
   search?: string;
+  /** When false, exclude debug-only rows (local ADMIN/ROUTING, replays, duplicates, phantom internal). */
+  include_debug?: boolean;
+  /** Timestamp sort order ('desc' newest first by default, or 'asc' oldest first). */
+  sort?: 'asc' | 'desc';
   /**
    * Keyset (composite) cursor for descending pagination. When both are provided,
    * only rows strictly "older" than (untilTs, untilId) in the

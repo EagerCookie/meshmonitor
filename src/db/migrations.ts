@@ -254,6 +254,9 @@ import { migration as addNodeMqttConsentMigration, runMigration234Postgres, runM
 import { migration as unifiedNotificationScopeMigration, runMigration235Postgres, runMigration235Mysql } from '../server/migrations/235_unified_notification_scope.js';
 import { migration as createMqttNativeIdentitiesMigration, runMigration236Postgres, runMigration236Mysql } from '../server/migrations/236_create_mqtt_native_identities.js';
 import { migration as meshcoreRoomLoginOkAtMigration, runMigration237Postgres, runMigration237Mysql } from '../server/migrations/237_add_meshcore_room_login_ok_at.js';
+import { migration as addPacketLogDebugOnlyMigration, runMigration238Postgres, runMigration238Mysql } from '../server/migrations/238_add_packet_log_debug_only.js';
+import { migration as createRadioDebugLogMigration, runMigration239Postgres, runMigration239Mysql } from '../server/migrations/239_create_radio_debug_log.js';
+import { migration as addRadioDebugLogMetadataMigration, runMigration240Postgres, runMigration240Mysql } from '../server/migrations/240_add_radio_debug_log_metadata.js';
 import { migration as refileMeshcoreMqttSlotChannelsMigration, runMigration228Postgres, runMigration228Mysql } from '../server/migrations/228_refile_meshcore_mqtt_slot_channels.js';
 import { migration as meshcoreNeighborWatchMigration, runMigration230Postgres, runMigration230Mysql } from '../server/migrations/230_add_meshcore_neighbor_watch.js';
 
@@ -3818,4 +3821,47 @@ registry.register({
   sqlite: (db) => meshcoreRoomLoginOkAtMigration.up(db),
   postgres: (client) => runMigration237Postgres(client),
   mysql: (pool) => runMigration237Mysql(pool),
+});
+
+// ---------------------------------------------------------------------------
+// Migration 238: `packet_log.is_debug_only`. Marks verbose/debug packets that
+// normal filtering drops so analytics queries can exclude them cleanly.
+// ---------------------------------------------------------------------------
+
+registry.register({
+  number: 238,
+  name: 'add_packet_log_debug_only',
+  settingsKey: 'migration_238_add_packet_log_debug_only',
+  sqlite: (db) => addPacketLogDebugOnlyMigration.up(db),
+  postgres: (client) => runMigration238Postgres(client),
+  mysql: (pool) => runMigration238Mysql(pool),
+});
+
+// ---------------------------------------------------------------------------
+// Migration 239: `radio_debug_log`. PER-SOURCE (nullable sourceId). Captures
+// FromRadio / ToRadio / LogRecord debug console frames when debug logging is
+// enabled.
+// ---------------------------------------------------------------------------
+
+registry.register({
+  number: 239,
+  name: 'create_radio_debug_log',
+  settingsKey: 'migration_239_create_radio_debug_log',
+  sqlite: (db) => createRadioDebugLogMigration.up(db),
+  postgres: (client) => runMigration239Postgres(client),
+  mysql: (pool) => runMigration239Mysql(pool),
+});
+
+// ---------------------------------------------------------------------------
+// Migration 240: Structured filterable columns on `radio_debug_log`
+// (portnum, portnum_name, from_node, to_node, decrypt_status).
+// ---------------------------------------------------------------------------
+
+registry.register({
+  number: 240,
+  name: 'add_radio_debug_log_metadata',
+  settingsKey: 'migration_240_add_radio_debug_log_metadata',
+  sqlite: (db) => addRadioDebugLogMetadataMigration.up(db),
+  postgres: (client) => runMigration240Postgres(client),
+  mysql: (pool) => runMigration240Mysql(pool),
 });

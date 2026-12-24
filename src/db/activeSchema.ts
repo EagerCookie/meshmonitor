@@ -64,6 +64,9 @@ import {
   packetLogSqlite, packetLogPostgres, packetLogMysql,
 } from './schema/packets.js';
 import {
+  radioDebugLogSqlite, radioDebugLogPostgres, radioDebugLogMysql,
+} from './schema/radioDebugLog.js';
+import {
   mqttPacketLogSqlite, mqttPacketLogPostgres, mqttPacketLogMysql,
 } from './schema/mqttPacketLog.js';
 import {
@@ -326,6 +329,8 @@ export interface ActiveSchema {
 
   // Packet logging
   packetLog: any;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- matches the existing ActiveSchema per-dialect table pattern; typing burn-down is #3962 Phase 6
+  radioDebugLog: any;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- #4124 matches the existing ActiveSchema per-dialect table pattern; typing burn-down is #3962 Phase 6
   mqttPacketLog: any;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- #4114 matches the existing ActiveSchema per-dialect table pattern; typing burn-down is #3962 Phase 6
@@ -547,6 +552,7 @@ const SCHEMA_MAP: Record<DatabaseType, ActiveSchema> = {
     readMessages: readMessagesSqlite,
     conversationReadState: conversationReadStateSqlite,
     packetLog: packetLogSqlite,
+    radioDebugLog: radioDebugLogSqlite,
     mqttPacketLog: mqttPacketLogSqlite,
     mqttOkToMqttViolations: mqttOkToMqttViolationsSqlite,
     backupHistory: backupHistorySqlite,
@@ -646,6 +652,7 @@ const SCHEMA_MAP: Record<DatabaseType, ActiveSchema> = {
     readMessages: readMessagesPostgres,
     conversationReadState: conversationReadStatePostgres,
     packetLog: packetLogPostgres,
+    radioDebugLog: radioDebugLogPostgres,
     mqttPacketLog: mqttPacketLogPostgres,
     mqttOkToMqttViolations: mqttOkToMqttViolationsPostgres,
     backupHistory: backupHistoryPostgres,
@@ -745,6 +752,7 @@ const SCHEMA_MAP: Record<DatabaseType, ActiveSchema> = {
     readMessages: readMessagesMysql,
     conversationReadState: conversationReadStateMysql,
     packetLog: packetLogMysql,
+    radioDebugLog: radioDebugLogMysql,
     mqttPacketLog: mqttPacketLogMysql,
     mqttOkToMqttViolations: mqttOkToMqttViolationsMysql,
     backupHistory: backupHistoryMysql,

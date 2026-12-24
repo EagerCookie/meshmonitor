@@ -51,7 +51,8 @@ const SQLITE_CREATE = `
     transport_mechanism INTEGER,
     xeddsa_signed INTEGER,
     sourceId TEXT,
-    spoof_suspected INTEGER
+    spoof_suspected INTEGER,
+    is_debug_only INTEGER
   );
   CREATE INDEX idx_packet_log_source_timestamp ON packet_log(sourceId, timestamp)
 `;
@@ -87,7 +88,8 @@ const POSTGRES_CREATE = `
     transport_mechanism INTEGER,
     xeddsa_signed BOOLEAN,
     "sourceId" TEXT,
-    spoof_suspected BOOLEAN
+    spoof_suspected BOOLEAN,
+    is_debug_only BOOLEAN
   );
   CREATE INDEX idx_packet_log_source_timestamp ON packet_log("sourceId", timestamp)
 `;
@@ -124,6 +126,7 @@ const MYSQL_CREATE = `
     xeddsa_signed BOOLEAN,
     sourceId VARCHAR(36),
     spoof_suspected BOOLEAN,
+    is_debug_only BOOLEAN,
     INDEX idx_packet_log_source_timestamp (sourceId, timestamp)
   )
 `;

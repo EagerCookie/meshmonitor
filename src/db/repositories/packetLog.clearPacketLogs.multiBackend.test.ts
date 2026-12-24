@@ -55,7 +55,8 @@ const SQLITE_CREATE = `
     transport_mechanism INTEGER,
     xeddsa_signed INTEGER,
     sourceId TEXT,
-    spoof_suspected INTEGER
+    spoof_suspected INTEGER,
+    is_debug_only INTEGER
   )
 `;
 
@@ -90,7 +91,8 @@ const POSTGRES_CREATE = `
     transport_mechanism INTEGER,
     xeddsa_signed BOOLEAN,
     "sourceId" TEXT,
-    spoof_suspected BOOLEAN
+    spoof_suspected BOOLEAN,
+    is_debug_only BOOLEAN
   )
 `;
 
@@ -125,7 +127,8 @@ const MYSQL_CREATE = `
     transport_mechanism INT,
     xeddsa_signed BOOLEAN,
     sourceId VARCHAR(36),
-    spoof_suspected BOOLEAN
+    spoof_suspected BOOLEAN,
+    is_debug_only BOOLEAN
   )
 `;
 

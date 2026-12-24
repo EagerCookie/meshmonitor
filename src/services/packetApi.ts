@@ -9,6 +9,8 @@ import {
   UnifiedPacketFilters,
   UnifiedPacketsResponse,
   UnifiedPacketDistribution,
+  RadioDebugLogFilters,
+  RadioDebugLogResponse,
 } from '../types/packet.js';
 import type { NodeTransportClass } from '../utils/nodeTransport.js';
 
@@ -54,6 +56,12 @@ export const getPackets = async (
   }
   if (filters?.search) {
     params.append('search', filters.search);
+  }
+  if (filters?.include_debug === false) {
+    params.append('include_debug', 'false');
+  }
+  if (filters?.sort) {
+    params.append('sort', filters.sort);
   }
 
   return api.get<PacketLogResponse>(`/api/packets?${params.toString()}`);
@@ -108,6 +116,12 @@ export const exportPackets = async (filters?: PacketFilters): Promise<void> => {
   }
   if (filters?.sourceId !== undefined) {
     params.append('sourceId', filters.sourceId);
+  }
+  if (filters?.include_debug === false) {
+    params.append('include_debug', 'false');
+  }
+  if (filters?.sort) {
+    params.append('sort', filters.sort);
   }
 
   // Fetch export from backend with credentials
@@ -271,4 +285,60 @@ export const getNodeActivity = async (
     `/api/packets/stats/node-activity?${params.toString()}`,
   );
   return body.data;
+};
+
+function appendDebugLogFilterParams(params: URLSearchParams, filters?: RadioDebugLogFilters): void {
+  if (!filters) return;
+  if (filters.sourceId) params.append('sourceId', filters.sourceId);
+  if (filters.frame_type) params.append('frame_type', filters.frame_type);
+  if (filters.frame_category) params.append('frame_category', filters.frame_category);
+  if (filters.direction) params.append('direction', filters.direction);
+  if (filters.min_level !== undefined) params.append('min_level', filters.min_level.toString());
+  if (filters.log_source) params.append('log_source', filters.log_source);
+  if (filters.portnum !== undefined) params.append('portnum', filters.portnum.toString());
+  if (filters.node !== undefined) params.append('node', filters.node.toString());
+  if (filters.decrypt_status) params.append('decrypt_status', filters.decrypt_status);
+  if (filters.since !== undefined) params.append('since', filters.since.toString());
+  if (filters.until !== undefined) params.append('until', filters.until.toString());
+  if (filters.sort) params.append('sort', filters.sort);
+  if (filters.search) params.append('search', filters.search);
+}
+
+export const getDebugLogs = async (
+  offset: number = 0,
+  limit: number = 200,
+  filters?: RadioDebugLogFilters,
+): Promise<RadioDebugLogResponse> => {
+  const params = new URLSearchParams({
+    offset: offset.toString(),
+    limit: limit.toString(),
+  });
+  appendDebugLogFilterParams(params, filters);
+  return api.get<RadioDebugLogResponse>(`/api/packets/debug-logs?${params.toString()}`);
+};
+
+export const exportDebugLogs = async (filters?: RadioDebugLogFilters): Promise<void> => {
+  const params = new URLSearchParams();
+  appendDebugLogFilterParams(params, filters);
+  const baseUrl = await api.getBaseUrl();
+  const response = await fetch(`${baseUrl}/api/packets/debug-logs/export?${params.toString()}`, {
+    credentials: 'same-origin',
+  });
+  if (!response.ok) throw new Error('Failed to export debug logs');
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `radio-debug-log-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.jsonl`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+};
+
+export const clearDebugLogs = async (sourceId?: string): Promise<{ message: string; deletedCount: number }> => {
+  const params = new URLSearchParams();
+  if (sourceId) params.append('sourceId', sourceId);
+  const q = params.toString();
+  return api.delete<{ message: string; deletedCount: number }>(`/api/packets/debug-logs${q ? `?${q}` : ''}`);
 };

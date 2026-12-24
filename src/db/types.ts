@@ -434,6 +434,29 @@ export interface DbPacketLog {
   sourceId?: string | null;
   /** Impersonation flag (#2584): packet claims from == our local node but arrived over RF and wasn't sent by us. */
   spoof_suspected?: boolean | null;
+  /** True when logged only because debug/verbose packet capture is enabled (e.g. local ADMIN/ROUTING, replay, duplicate, phantom internal). */
+  is_debug_only?: boolean | null;
+}
+
+export interface DbRadioDebugLog {
+  id?: number;
+  sourceId?: string | null;
+  timestamp: number;
+  direction: 'rx' | 'tx';
+  frame_type: string;
+  level?: number | null;
+  level_name?: string | null;
+  log_source?: string | null;
+  from_radio_id?: number | null;
+  portnum?: number | null;
+  portnum_name?: string | null;
+  from_node?: number | null;
+  to_node?: number | null;
+  decrypt_status?: string | null;
+  summary: string;
+  details_json?: string | null;
+  raw_hex?: string | null;
+  created_at?: number | null;
 }
 
 /**

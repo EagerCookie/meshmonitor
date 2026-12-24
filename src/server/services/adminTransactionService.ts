@@ -41,6 +41,7 @@
  */
 import type { MeshtasticManager } from '../meshtasticManager.js';
 import protobufService from '../protobufService.js';
+import packetLogService from './packetLogService.js';
 import { logger } from '../../utils/logger.js';
 
 interface PendingAdminAck {
@@ -89,8 +90,7 @@ export class AdminTransactionService {
       await this.mgr.sendLocalAdminPacket(adminPacket);
       logger.debug(`✅ Sent admin command to node ${destinationNodeNum}`);
 
-      // Log outgoing admin command to packet monitor (ONLY for remote admin)
-      // Skip logging for local admin (destination == localNodeNum)
+      // Log outgoing admin command to packet monitor (remote always; local only in debug mode)
       if (destinationNodeNum !== localNodeNum) {
         await this.mgr.logOutgoingPacket(
           6, // ADMIN_APP
@@ -98,6 +98,14 @@ export class AdminTransactionService {
           0, // Admin uses channel 0
           `Remote Admin to !${destinationNodeNum.toString(16).padStart(8, '0')}`,
           { destinationNodeNum, isRemoteAdmin: true }
+        );
+      } else if (typeof packetLogService.isDebugModeEnabled === 'function' && await packetLogService.isDebugModeEnabled()) {
+        await this.mgr.logOutgoingPacket(
+          6, // ADMIN_APP
+          destinationNodeNum,
+          0,
+          `Local Admin to !${destinationNodeNum.toString(16).padStart(8, '0')}`,
+          { destinationNodeNum, isRemoteAdmin: false, is_debug_only: true, debug_reasons: ['local_admin_tx'] }
         );
       }
     } catch (error) {

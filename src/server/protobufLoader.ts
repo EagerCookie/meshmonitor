@@ -83,6 +83,13 @@ export async function loadProtobufDefinitions(): Promise<protobuf.Root> {
     await root.load(meshBeaconProtoPath);
     logger.debug('✅ Loaded mesh_beacon.proto for MeshBeacon support');
 
+    // Load remote_hardware.proto and powermon.proto for REMOTE_HARDWARE_APP / POWERSTRESS_APP decoding
+    const remoteHardwareProtoPath = path.join(protoRoot, 'meshtastic/remote_hardware.proto');
+    await root.load(remoteHardwareProtoPath);
+    const powermonProtoPath = path.join(protoRoot, 'meshtastic/powermon.proto');
+    await root.load(powermonProtoPath);
+    logger.debug('✅ Loaded remote_hardware.proto and powermon.proto');
+
     logger.debug('✅ Successfully loaded Meshtastic protobuf definitions');
     return root;
   } catch (error) {

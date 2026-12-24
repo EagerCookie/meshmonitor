@@ -146,6 +146,7 @@ export const BACKUP_TABLES: string[] = [
   'meshtastic_heard_repeaters',
   'meshcore_packet_log',
   'mqtt_packet_log',
+  'radio_debug_log',
   'cross_source_links',
   'mqtt_ok_to_mqtt_violations',
   'atak_contacts',

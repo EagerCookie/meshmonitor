@@ -539,6 +539,8 @@ describe('Settings Persistence', () => {
       const SERVER_ONLY_SETTINGS = [
         // Packet log settings — backend reads directly
         'packet_log_enabled', 'packet_log_max_count', 'packet_log_max_age_hours',
+        'packet_log_debug_mode', 'radio_debug_log_max_count', 'radio_debug_log_max_age_hours',
+        'radio_debug_log_capture_log_records', 'radio_debug_log_capture_config_frames', 'radio_debug_log_decrypt',
         // Node visibility — backend reads directly
         'hideIncompleteNodes',
         // Homoglyph detection — backend reads directly

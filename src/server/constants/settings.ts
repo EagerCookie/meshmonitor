@@ -143,6 +143,12 @@ export const VALID_SETTINGS_KEYS = [
   'packet_log_enabled',
   'packet_log_max_count',
   'packet_log_max_age_hours',
+  'packet_log_debug_mode',
+  'radio_debug_log_max_count',
+  'radio_debug_log_max_age_hours',
+  'radio_debug_log_capture_log_records',
+  'radio_debug_log_capture_config_frames',
+  'radio_debug_log_decrypt',
   'meshcore_packet_log_enabled',
   'meshcore_packet_log_max_count',
   // Separate cap for meshcore_mqtt region feeds (#5040) — far higher volume

@@ -35,6 +35,8 @@ export interface PacketLog {
   xeddsa_signed?: boolean | null;
   /** Impersonation flag (#2584): claims from == our local node but arrived over RF. */
   spoof_suspected?: boolean;
+  /** True when logged only because debug/verbose packet capture is enabled. */
+  is_debug_only?: boolean;
   /** Present on cross-source (unified) packet rows — the source that received it. */
   sourceId?: string;
   sourceName?: string;
@@ -76,6 +78,10 @@ export interface PacketStats {
   maxCount: number;
   maxAgeHours: number;
   enabled: boolean;
+  debugMode?: boolean;
+  debugLogCount?: number;
+  debugLogMaxCount?: number;
+  debugLogMaxAgeHours?: number;
 }
 
 export interface PacketFilters {
@@ -90,6 +96,62 @@ export interface PacketFilters {
   sourceId?: string;
   /** Free-text substring match across decoded content (payload + metadata JSON). */
   search?: string;
+  /** When false, exclude debug-only packets (replays, duplicates, local ADMIN/ROUTING, phantom internal). */
+  include_debug?: boolean;
+  /** Sort direction by timestamp ('desc' newest first by default, or 'asc' oldest first). */
+  sort?: 'asc' | 'desc';
+}
+
+export interface RadioDebugLog {
+  id: number;
+  sourceId?: string | null;
+  timestamp: number;
+  direction: 'rx' | 'tx';
+  frame_type: string;
+  level?: number | null;
+  level_name?: string | null;
+  log_source?: string | null;
+  from_radio_id?: number | null;
+  portnum?: number | null;
+  portnum_name?: string | null;
+  from_node?: number | null;
+  to_node?: number | null;
+  decrypt_status?: string | null;
+  summary: string;
+  details_json?: string | null;
+  raw_hex?: string | null;
+  created_at?: number | null;
+}
+
+export type DebugDecryptStatusFilter = 'node' | 'server' | 'encrypted' | 'decoded' | 'tx';
+export type DebugFrameCategory = 'packets' | 'firmware' | 'control' | 'tx';
+
+export interface RadioDebugLogFilters {
+  sourceId?: string;
+  frame_type?: string;
+  frame_category?: DebugFrameCategory;
+  direction?: 'rx' | 'tx';
+  min_level?: number;
+  log_source?: string;
+  portnum?: number;
+  node?: number;
+  decrypt_status?: DebugDecryptStatusFilter;
+  since?: number;
+  until?: number;
+  sort?: 'asc' | 'desc';
+  search?: string;
+}
+
+export interface RadioDebugLogResponse {
+  logs: RadioDebugLog[];
+  total: number;
+  offset: number;
+  limit: number;
+  maxCount: number;
+  maxAgeHours: number;
+  enabled: boolean;
+  frameTypes: string[];
+  nodeDebugLogApiEnabled: boolean | null;
 }
 
 /** Filters accepted by the unified packet stream (no offset — keyset cursor). */

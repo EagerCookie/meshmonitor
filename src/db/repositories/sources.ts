@@ -202,6 +202,7 @@ export class SourcesRepository extends BaseRepository {
     const dataTables = [
       'nodes', 'messages', 'telemetry', 'traceroutes',
       'channels', 'neighbor_info', 'packet_log', 'ignored_nodes',
+      'radio_debug_log',
     ];
 
     for (const table of dataTables) {

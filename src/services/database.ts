@@ -46,6 +46,8 @@ import {
   ConversationReadStateRepository,
   emptyReadStateMap,
   PacketLogRepository,
+  RadioDebugLogRepository,
+  type RadioDebugLogFilterOptions,
   KeyRepairRepository,
   ChannelDatabaseRepository,
   IgnoredNodesRepository,
@@ -130,7 +132,7 @@ import type { MessageSourceScope } from '../db/repositories/index.js';
 import type { PasskeySummary, DbPasskey, CreatePasskeyInput } from '../db/repositories/index.js';
 import { assetRetentionCutoff } from '../utils/assetTracking.js';
 import type { ConversationKind } from '../db/schema/conversationReadState.js';
-import type { DatabaseType, DbPacketLog as DbTypesPacketLog, DbPacketCountByNode, DbPacketCountByPortnum, DbDistinctRelayNode } from '../db/types.js';
+import type { DatabaseType, DbPacketLog as DbTypesPacketLog, DbPacketCountByNode, DbPacketCountByPortnum, DbDistinctRelayNode, DbRadioDebugLog } from '../db/types.js';
 import { updateNodeMobility } from '../server/services/nodeMobilityService.js';
 import { selectNodeNeedingTraceroute, parseTracerouteFilterMode, type TracerouteFilterMode } from '../server/services/autoTracerouteSelectionService.js';
 import type { PacketVisibility, NodeActivityRow } from '../db/repositories/packetLog.js';
@@ -637,6 +639,7 @@ class DatabaseService {
   public notificationsRepo: NotificationsRepository | null = null;
   public conversationReadStateRepo: ConversationReadStateRepository | null = null;
   public packetLogRepo: PacketLogRepository | null = null;
+  public radioDebugLogRepo: RadioDebugLogRepository | null = null;
   public keyRepairRepo: KeyRepairRepository | null = null;
   public channelDatabaseRepo: ChannelDatabaseRepository | null = null;
   public ignoredNodesRepo: IgnoredNodesRepository | null = null;
@@ -976,6 +979,11 @@ class DatabaseService {
     return this.packetLogRepo;
   }
 
+  get radioDebugLog(): RadioDebugLogRepository {
+    if (!this.radioDebugLogRepo) throw new Error('Database not initialized');
+    return this.radioDebugLogRepo;
+  }
+
   get keyRepair(): KeyRepairRepository {
     if (!this.keyRepairRepo) throw new Error('Database not initialized');
     return this.keyRepairRepo;
@@ -1290,6 +1298,7 @@ class DatabaseService {
       this.notificationsRepo = new NotificationsRepository(drizzleDb, this.drizzleDbType);
       this.conversationReadStateRepo = new ConversationReadStateRepository(drizzleDb, this.drizzleDbType);
       this.packetLogRepo = new PacketLogRepository(drizzleDb, this.drizzleDbType);
+      this.radioDebugLogRepo = new RadioDebugLogRepository(drizzleDb, this.drizzleDbType);
       this.keyRepairRepo = new KeyRepairRepository(drizzleDb, this.drizzleDbType);
       this.channelDatabaseRepo = new ChannelDatabaseRepository(drizzleDb, this.drizzleDbType);
       this.ignoredNodesRepo = new IgnoredNodesRepository(drizzleDb, this.drizzleDbType);
@@ -4021,6 +4030,13 @@ class DatabaseService {
           logger.error('Failed to clear packet logs during purge:', err);
         }
       }
+      if (this.radioDebugLogRepo) {
+        try {
+          await this.radioDebugLogRepo.clearLogs(sourceId);
+        } catch (err) {
+          logger.error('Failed to clear radio debug logs during purge:', err);
+        }
+      }
       // Clear ATAK contacts so a deleted/purged source's contacts don't linger (#3691 Phase 2)
       if (this.atakContactsRepo) {
         try {
@@ -4973,8 +4989,9 @@ class DatabaseService {
     offset?: number; limit?: number; portnum?: number; from_node?: number;
     to_node?: number; channel?: number; encrypted?: boolean; since?: number;
     relay_node?: number | 'unknown'; transport_mechanism?: number; sourceId?: string;
-    search?: string; untilTs?: number; untilId?: number;
-  }): Promise<DbPacketLog[]> {
+    search?: string; untilTs?: number; untilId?: number; include_debug?: boolean;
+    sort?: 'asc' | 'desc';
+  }): Promise<DbTypesPacketLog[]> {
     return this.packetLog.getPacketLogs(options);
   }
 
@@ -4999,8 +5016,48 @@ class DatabaseService {
     portnum?: number; from_node?: number; to_node?: number; channel?: number;
     encrypted?: boolean; since?: number; relay_node?: number | 'unknown';
     transport_mechanism?: number; transportClass?: NodeTransportClass; sourceId?: string; search?: string;
+    include_debug?: boolean;
   } = {}): Promise<number> {
     return this.packetLog.getPacketLogCount(options);
+  }
+
+  // Radio Debug Log operations — delegated to RadioDebugLogRepository (this.radioDebugLog)
+  async insertRadioDebugLogAsync(entry: Omit<DbRadioDebugLog, 'id' | 'created_at'>): Promise<number> {
+    const enabled = await this.getSettingAsync('packet_log_enabled');
+    const debugMode = await this.getSettingAsync('packet_log_debug_mode');
+    if (enabled !== '1' || debugMode !== '1') return 0;
+
+    const id = await this.radioDebugLog.insertLog(entry);
+    const maxCountStr = this.drizzleDbType === 'sqlite'
+      ? this.getSetting('radio_debug_log_max_count')
+      : await this.getSettingAsync('radio_debug_log_max_count');
+    const maxCount = maxCountStr ? parseInt(maxCountStr, 10) : 5000;
+    await this.radioDebugLog.enforceMaxCount(Number.isFinite(maxCount) && maxCount > 0 ? maxCount : 5000);
+    return id;
+  }
+
+  async getRadioDebugLogsAsync(options: RadioDebugLogFilterOptions & { offset?: number; limit?: number }): Promise<DbRadioDebugLog[]> {
+    return this.radioDebugLog.getLogs(options);
+  }
+
+  async getRadioDebugLogCountAsync(options: RadioDebugLogFilterOptions = {}): Promise<number> {
+    return this.radioDebugLog.getLogCount(options);
+  }
+
+  async getDistinctRadioDebugFrameTypesAsync(sourceId?: string): Promise<string[]> {
+    return this.radioDebugLog.getDistinctFrameTypes(sourceId);
+  }
+
+  async clearRadioDebugLogsAsync(sourceId?: string): Promise<number> {
+    if (this.radioDebugLogRepo) return this.radioDebugLogRepo.clearLogs(sourceId);
+    return 0;
+  }
+
+  async cleanupOldRadioDebugLogsAsync(): Promise<number> {
+    if (!this.radioDebugLogRepo) return 0;
+    const maxAgeHoursStr = this.getSetting('radio_debug_log_max_age_hours');
+    const maxAgeHours = maxAgeHoursStr ? parseInt(maxAgeHoursStr, 10) : 24;
+    return this.radioDebugLogRepo.cleanupOldLogs(Number.isFinite(maxAgeHours) && maxAgeHours > 0 ? maxAgeHours : 24);
   }
 
 

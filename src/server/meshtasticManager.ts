@@ -2,7 +2,7 @@ import databaseService, { type DbMessage } from '../services/database.js';
 import { moduleAvailabilityFromMask, readExcludedModules, type ExcludedModuleKey } from '../utils/excludedModules.js';
 import { normalizeTakConfig } from '../utils/takConfig.js';
 import { buildContactRow, buildContactRowV2 } from './services/atakContactService.js';
-import meshtasticProtobufService, { formatTakPreview, formatTakV2Preview } from './meshtasticProtobufService.js';
+import meshtasticProtobufService from './meshtasticProtobufService.js';
 import { takV2Variant } from './takV2Decoder.js';
 import type { RawSecurityConfig } from './utils/securityConfigWrite.js';
 import { formatAdminMqttConfig } from './utils/adminMqttConfig.js';
@@ -72,6 +72,14 @@ import {
   type TelemetryRetryConfig,
 } from './services/telemetryRetryPolicy.js';
 import packetLogService from './services/packetLogService.js';
+import radioDebugLogService from './services/radioDebugLogService.js';
+import {
+  formatRichPayloadPreview,
+  formatFromRadioDebugEntry,
+  formatMeshPacketDebugEntry,
+  formatToRadioDebugEntry,
+  sanitizePayloadForJson,
+} from './utils/packetDebugFormatter.js';
 import { channelDecryptionService } from './services/channelDecryptionService.js';
 import { pkiDecryptionService } from './services/pkiDecryptionService.js';
 import { getSourcePkiKeyStore, isPkiDmDecryptionGloballyEnabled } from './services/sourcePkiKeyStore.js';
@@ -376,6 +384,9 @@ export interface ProcessingContext {
   nodeDiscovered?: boolean;
   /** #5923: packet came from a Virtual Node client's MQTT proxy, not from our radio. */
   fromMqttProxy?: boolean;
+  /** Raw FromRadio wire hex + ID preserved for post-decrypt debug stream logging. */
+  rawWireHex?: string;
+  fromRadioId?: number;
 }
 
 // CHANNEL_DB_OFFSET is imported from './constants/meshtastic.js'
@@ -793,6 +804,7 @@ class MeshtasticManager implements ISourceManager {
    */
   private mqttProxyNoLinkLogged = false;
   private postResetCooldownUntil: number = 0;
+  private lastLogRecordMeta: { source?: string; level?: number } = {};
   private virtualNodeServer?: VirtualNodeServer;
   private transport: ITransport | null = null;
   // Single-flight latch for connect(): holds the in-flight attempt so a
@@ -1630,6 +1642,7 @@ class MeshtasticManager implements ISourceManager {
     recordMqttEcho(this.mqttLinkEchoBrokerToDevice, p.topic, packetId);
     try {
       await this.transport.send(bytes);
+      void this.logOutgoingToRadioDebug(bytes, `mqttClientProxy topic=${p.topic}`);
       // Debug only: one line per broker packet. Ids and sizes, never the
       // payload. Its absence, with the linked source's Packet Monitor showing
       // the packet, means the broker → device leg is the one that failed.
@@ -2862,6 +2875,26 @@ class MeshtasticManager implements ISourceManager {
   // addition to many unmoved call sites within this class — widened rather
   // than narrowly wrapped since it's general manager infrastructure, not
   // admin-ack-specific state.
+  private async resolveDebugNodeLabel(nodeNum: number | null | undefined): Promise<string | null> {
+    if (!nodeNum || nodeNum === 0xffffffff) return null;
+    if (this.localNodeInfo?.nodeNum === nodeNum) {
+      return this.localNodeInfo.longName || this.localNodeInfo.shortName || null;
+    }
+    try {
+      const node = await databaseService.nodes.getNode(nodeNum, this.sourceId);
+      return node?.longName || node?.shortName || null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async isDebugStreamActive(): Promise<boolean> {
+    if (typeof radioDebugLogService.isEnabled === 'function') {
+      return await radioDebugLogService.isEnabled();
+    }
+    return typeof packetLogService.isDebugModeEnabled === 'function' && await packetLogService.isDebugModeEnabled();
+  }
+
   async logOutgoingPacket(
     portnum: number,
     destination: number,
@@ -2869,7 +2902,9 @@ class MeshtasticManager implements ISourceManager {
     payloadPreview: string,
     metadata: Record<string, unknown> = {}
   ): Promise<void> {
-    if (!await packetLogService.isEnabled()) return;
+    const packetLogOn = await packetLogService.isEnabled();
+    const debugStreamOn = !metadata.skipDebugLog && await this.isDebugStreamActive();
+    if (!packetLogOn && !debugStreamOn) return;
 
     const localNodeNum = this.localNodeInfo?.nodeNum;
     if (!localNodeNum) return;
@@ -2878,23 +2913,111 @@ class MeshtasticManager implements ISourceManager {
     const toNodeId = destination === 0xffffffff
       ? 'broadcast'
       : `!${destination.toString(16).padStart(8, '0')}`;
+    const portnumName = meshtasticProtobufService.getPortNumName(portnum);
+    const isDebugOnly = Boolean(metadata.is_debug_only) || destination === localNodeNum;
 
-    void packetLogService.logPacket({
-      timestamp: Date.now(),
-      from_node: localNodeNum,
-      from_node_id: localNodeId,
-      to_node: destination,
-      to_node_id: toNodeId,
-      channel: channel,
-      portnum: portnum,
-      portnum_name: meshtasticProtobufService.getPortNumName(portnum),
-      encrypted: false,  // Outgoing packets are logged before encryption
-      payload_preview: payloadPreview,
-      metadata: JSON.stringify({ ...metadata, direction: 'tx' }),
-      direction: 'tx',
-      transport_mechanism: TransportMechanism.INTERNAL,  // Outgoing packets are sent via direct connection
-      sourceId: this.sourceId,
-    });
+    if (packetLogOn) {
+      void packetLogService.logPacket({
+        timestamp: Date.now(),
+        from_node: localNodeNum,
+        from_node_id: localNodeId,
+        to_node: destination,
+        to_node_id: toNodeId,
+        channel: channel,
+        portnum: portnum,
+        portnum_name: portnumName,
+        encrypted: false,  // Outgoing packets are logged before encryption
+        payload_preview: payloadPreview,
+        metadata: JSON.stringify({ ...metadata, direction: 'tx' }),
+        direction: 'tx',
+        transport_mechanism: TransportMechanism.INTERNAL,  // Outgoing packets are sent via direct connection
+        sourceId: this.sourceId,
+        ...(isDebugOnly ? { is_debug_only: true } : {}),
+      });
+    }
+
+    if (debugStreamOn) {
+      const localLabel = this.localNodeInfo?.longName || this.localNodeInfo?.shortName || null;
+      const toLabel = await this.resolveDebugNodeLabel(destination);
+      const fromDisplay = localLabel ? `${localLabel} (${localNodeId})` : localNodeId;
+      const toDisplay = toLabel ? `${toLabel} (${toNodeId})` : toNodeId;
+      void radioDebugLogService.logEntry({
+        sourceId: this.sourceId,
+        timestamp: Date.now(),
+        direction: 'tx',
+        frame_type: 'toRadio',
+        level: 20,
+        level_name: 'INFO',
+        log_source: 'ToRadio',
+        portnum,
+        portnum_name: portnumName,
+        from_node: localNodeNum,
+        to_node: destination,
+        decrypt_status: 'tx',
+        summary: `TX [${portnumName}] ${fromDisplay} -> ${toDisplay} (ch=${channel}): ${payloadPreview}`.substring(0, 480),
+        details_json: safeJson({ portnum, portnum_name: portnumName, from: localNodeId, destination: toNodeId, channel, payloadPreview, ...metadata }),
+      });
+    }
+  }
+
+  private async logOutgoingToRadioDebug(data: Uint8Array, label?: string): Promise<void> {
+    if (!(await this.isDebugStreamActive())) {
+      return;
+    }
+    try {
+      const toRadio = await meshtasticProtobufService.parseToRadio?.(data);
+      let decodedPayload: unknown = null;
+      let payloadPreview: string | null = null;
+      let toNodeLabel: string | null = null;
+      const pkt = (toRadio as { packet?: { to?: unknown; decoded?: { portnum?: number | string; payload?: Uint8Array | ArrayLike<number> } } } | null)?.packet;
+      if (pkt) {
+        const toNum = pkt.to != null ? Number(pkt.to) >>> 0 : 0xffffffff;
+        toNodeLabel = await this.resolveDebugNodeLabel(toNum);
+        if (pkt.decoded?.payload) {
+          const portnum = meshtasticProtobufService.normalizePortNum(pkt.decoded.portnum) ?? 0;
+          const portnumName = meshtasticProtobufService.getPortNumName(portnum);
+          const rawBytes = pkt.decoded.payload instanceof Uint8Array
+            ? pkt.decoded.payload
+            : new Uint8Array(pkt.decoded.payload);
+          try {
+            decodedPayload = meshtasticProtobufService.processPayload(portnum, rawBytes);
+            payloadPreview = formatRichPayloadPreview(portnum, portnumName, decodedPayload, rawBytes);
+          } catch {
+            payloadPreview = `[${portnumName}]`;
+          }
+        }
+      }
+      const localLabel = this.localNodeInfo?.longName || this.localNodeInfo?.shortName || null;
+      const formatted = formatToRadioDebugEntry({
+        toRadio,
+        localNodeNum: this.localNodeInfo?.nodeNum ?? null,
+        localNodeLabel: localLabel,
+        toNodeLabel,
+        label,
+        byteLength: data.length,
+        decodedPayload,
+        payloadPreview,
+      });
+      void radioDebugLogService.logEntry({
+        sourceId: this.sourceId,
+        timestamp: Date.now(),
+        direction: 'tx',
+        frame_type: formatted.frame_type,
+        level: formatted.level,
+        level_name: formatted.level_name,
+        log_source: formatted.log_source,
+        portnum: formatted.portnum ?? null,
+        portnum_name: formatted.portnum_name ?? null,
+        from_node: formatted.from_node ?? null,
+        to_node: formatted.to_node ?? null,
+        decrypt_status: formatted.decrypt_status ?? 'tx',
+        summary: formatted.summary,
+        details_json: formatted.details_json,
+        raw_hex: Buffer.from(data).toString('hex'),
+      });
+    } catch (error) {
+      logger.debug('⚠️ Failed to log outgoing ToRadio debug entry:', error);
+    }
   }
 
   // public: called by NodeDbMaintenanceService.refreshNodeDatabase (#3962 Phase 4.2a PR2 §4f)
@@ -2917,6 +3040,7 @@ class MeshtasticManager implements ISourceManager {
       const wantConfigMessage = meshtasticProtobufService.createWantConfigRequest(nonce);
 
       await this.transport.send(wantConfigMessage);
+      void this.logOutgoingToRadioDebug(wantConfigMessage, `want_config_id=${nonce}`);
       logger.debug('Successfully sent want_config_id request');
     } catch (error) {
       logger.error('Error sending want_config_id:', error);
@@ -5367,6 +5491,48 @@ class MeshtasticManager implements ISourceManager {
 
       logger.debug(`📦 Parsed message type: ${parsed.type}`);
 
+      // Record full FromRadio stream (except meshPacket, which is logged AFTER
+      // server-side decryption & payload decoding in processMeshPacket) when debug
+      // packet logging is active.
+      const debugStreamActive = await this.isDebugStreamActive();
+      if (debugStreamActive && parsed.type !== 'meshPacket') {
+        const isConfigFrame = parsed.type === 'myInfo' || parsed.type === 'nodeInfo' ||
+          parsed.type === 'config' || parsed.type === 'moduleConfig' ||
+          parsed.type === 'channel' || parsed.type === 'metadata' || parsed.type === 'configComplete';
+        const allowLogRecord = parsed.type !== 'logRecord' ||
+          typeof radioDebugLogService.shouldCaptureLogRecords !== 'function' ||
+          await radioDebugLogService.shouldCaptureLogRecords();
+        const allowConfigFrame = !isConfigFrame ||
+          typeof radioDebugLogService.shouldCaptureConfigFrames !== 'function' ||
+          await radioDebugLogService.shouldCaptureConfigFrames();
+
+        if (allowLogRecord && allowConfigFrame) {
+          if (parsed.type === 'logRecord') {
+            if (parsed.data?.source) this.lastLogRecordMeta.source = parsed.data.source;
+            if (parsed.data?.level != null) this.lastLogRecordMeta.level = parsed.data.level;
+          }
+          const formatted = formatFromRadioDebugEntry(parsed.type, parsed.data, this.lastLogRecordMeta);
+          void radioDebugLogService.logEntry({
+            sourceId: this.sourceId,
+            timestamp: Date.now(),
+            direction: 'rx',
+            frame_type: formatted.frame_type,
+            level: formatted.level,
+            level_name: formatted.level_name,
+            log_source: formatted.log_source,
+            from_radio_id: parsed.fromRadioId ?? null,
+            portnum: formatted.portnum ?? null,
+            portnum_name: formatted.portnum_name ?? null,
+            from_node: formatted.from_node ?? null,
+            to_node: formatted.to_node ?? null,
+            decrypt_status: formatted.decrypt_status ?? null,
+            summary: formatted.summary,
+            details_json: formatted.details_json,
+            raw_hex: Buffer.from(data).toString('hex'),
+          });
+        }
+      }
+
       // Capture raw message bytes with type metadata if we're in capture mode (after parsing to get type)
       if (this.isCapturingInitConfig && !this.configCaptureComplete) {
         // Store a copy of the raw message bytes along with the message type
@@ -5380,6 +5546,24 @@ class MeshtasticManager implements ISourceManager {
         case 'fromRadio':
           logger.debug('⚠️ Generic FromRadio message (no specific field set)');
           break;
+        case 'logRecord':
+          logger.debug(`📝 [${this.sourceId}] Device LogRecord [${parsed.data?.source ?? this.lastLogRecordMeta.source ?? '?'}]: ${parsed.data?.message ?? ''}`);
+          break;
+        case 'queueStatus':
+          logger.debug(`📊 [${this.sourceId}] QueueStatus: free=${parsed.data?.free}/${parsed.data?.maxlen} res=${parsed.data?.res}`);
+          break;
+        case 'rebooted':
+          logger.warn(`🔄 [${this.sourceId}] Device reported rebooted=true`);
+          break;
+        case 'fileInfo':
+        case 'xmodemPacket':
+        case 'deviceuiConfig':
+        case 'lockdownStatus':
+        case 'regionPresets':
+        case 'displayFrame':
+        case 'displayPalette':
+          logger.debug(`📦 [${this.sourceId}] Received FromRadio.${parsed.type}`);
+          break;
         case 'mqttClientProxyMessage':
           await this.handleDeviceMqttProxyMessage(parsed.data);
           break;
@@ -5387,7 +5571,11 @@ class MeshtasticManager implements ISourceManager {
           await this.handleClientNotification(parsed.data as ParsedClientNotification);
           break;
         case 'meshPacket':
-          await this.processMeshPacket(parsed.data, context);
+          await this.processMeshPacket(parsed.data, {
+            ...(context ?? {}),
+            rawWireHex: Buffer.from(data).toString('hex'),
+            fromRadioId: parsed.fromRadioId,
+          });
           break;
         case 'myInfo':
           await this.processMyNodeInfo(parsed.data);
@@ -6972,6 +7160,11 @@ class MeshtasticManager implements ISourceManager {
     // Track decryption metadata for packet logging
     let decryptedBy: 'node' | 'server' | null = null;
     let decryptedChannelId: number | null = null;
+    let decryptedChannelName: string | null = null;
+    const debugStreamActive = await this.isDebugStreamActive();
+    const allowDebugDecrypt = !debugStreamActive ||
+      typeof radioDebugLogService.shouldDecryptDebugPackets !== 'function' ||
+      await radioDebugLogService.shouldDecryptDebugPackets();
 
     // Server-side decryption: Try to decrypt encrypted packets using database channels
     if (!meshPacket.decoded && meshPacket.encrypted && channelDecryptionService.isEnabled()) {
@@ -6995,6 +7188,7 @@ class MeshtasticManager implements ISourceManager {
           };
           decryptedBy = 'server';
           decryptedChannelId = decryptionResult.channelDatabaseId ?? null;
+          decryptedChannelName = decryptionResult.channelName ?? null;
           logger.trace(
             `🔓 Server decrypted packet ${packetId} from ${fromNum} using channel "${decryptionResult.channelName}" (portnum=${decryptionResult.portnum})`
           );
@@ -7022,6 +7216,7 @@ class MeshtasticManager implements ISourceManager {
           if (pki) {
             meshPacket.decoded = { portnum: pki.portnum, payload: pki.payload };
             decryptedBy = 'server';
+            decryptedChannelName = 'PKI DM';
             logger.debug(`🔓🔑 Server PKI-decrypted DM ${meshPacket.id} from ${fromNum} to ${toNum} (portnum=${pki.portnum})`);
           }
         } catch (err) {
@@ -7030,236 +7225,68 @@ class MeshtasticManager implements ISourceManager {
       }
     }
 
-    // Log packet to packet log (if enabled)
+    // Log packet to packet log and/or decrypted debug stream
     try {
-      if (await packetLogService.isEnabled()) {
+      const packetLogEnabled = await packetLogService.isEnabled();
+      if (packetLogEnabled || debugStreamActive) {
         const fromNum = meshPacket.from ? Number(meshPacket.from) : 0;
         const toNum = meshPacket.to ? Number(meshPacket.to) : null;
         const fromNodeId = fromNum ? `!${fromNum.toString(16).padStart(8, '0')}` : null;
         const toNodeId = toNum ? `!${toNum.toString(16).padStart(8, '0')}` : null;
 
-        // Check if packet is encrypted — a packet is encrypted when neither the node nor the
-        // server successfully decoded it. Using `decryptedBy` (set above) is more reliable than
-        // checking `decoded.payload` because server-side decryption can succeed while returning
-        // an undefined payload (e.g. a packet whose inner Data.payload bytes are absent), and
-        // we don't want to re-label those as encrypted after a successful decrypt.
         const isEncrypted = decryptedBy === null;
         const portnum = meshPacket.decoded?.portnum ?? 0;
         const portnumName = meshtasticProtobufService.getPortNumName(portnum);
+        const debugModeEnabled =
+          debugStreamActive ||
+          (typeof packetLogService.isDebugModeEnabled === 'function' &&
+            await packetLogService.isDebugModeEnabled());
+        const debugReasons: string[] = [];
 
-        // Skip logging for local internal packets (ADMIN_APP and ROUTING_APP)
-        // These are management packets between MeshMonitor and the local node, not actual mesh traffic
-        // Also skip "phantom" internal state updates from the device that aren't actual RF transmissions
-        if (shouldExcludeFromPacketLog(fromNum, toNum, portnum, this.localNodeInfo?.nodeNum ?? null) ||
-            isPhantomInternalPacket(fromNum, this.localNodeInfo?.nodeNum ?? null, meshPacket.transportMechanism, meshPacket.hopStart)) {
-          // Skip logging - these are internal packets, not actual mesh traffic
-        } else {
+        const isExcludedLocal = shouldExcludeFromPacketLog(fromNum, toNum, portnum, this.localNodeInfo?.nodeNum ?? null);
+        const isPhantom = isPhantomInternalPacket(fromNum, this.localNodeInfo?.nodeNum ?? null, meshPacket.transportMechanism, meshPacket.hopStart);
+        if (isExcludedLocal) debugReasons.push('local_admin_routing');
+        if (isPhantom) debugReasons.push('phantom_internal');
 
-        // Generate payload preview and store decoded payload
-        let payloadPreview = null;
+        // Decode payload once for both packet_log and radio_debug_log
+        let payloadPreview: string | null = null;
         let decodedPayload: any = null;
+        const rawPayloadBytes = meshPacket.decoded?.payload
+          ? (meshPacket.decoded.payload instanceof Uint8Array
+              ? meshPacket.decoded.payload
+              : new Uint8Array(meshPacket.decoded.payload))
+          : null;
         if (isEncrypted) {
           payloadPreview = '🔒 <ENCRYPTED>';
-        } else if (meshPacket.decoded?.payload) {
+        } else if (rawPayloadBytes) {
           try {
-            decodedPayload = meshtasticProtobufService.processPayload(portnum, meshPacket.decoded.payload);
-            const processedPayload = decodedPayload;
-            if (portnum === PortNum.TEXT_MESSAGE_APP && typeof processedPayload === 'string') {
-              // TEXT_MESSAGE - show first 100 chars
-              payloadPreview = processedPayload.substring(0, 100);
-            } else if (portnum === PortNum.POSITION_APP) {
-              // POSITION - show coordinates (if available)
-              const pos = processedPayload as any;
-              if (pos.latitudeI !== undefined || pos.longitudeI !== undefined || pos.latitude_i !== undefined || pos.longitude_i !== undefined) {
-                const lat = pos.latitudeI || pos.latitude_i || 0;
-                const lon = pos.longitudeI || pos.longitude_i || 0;
-                const latDeg = (lat / 1e7).toFixed(5);
-                const lonDeg = (lon / 1e7).toFixed(5);
-                payloadPreview = `[Position: ${latDeg}°, ${lonDeg}°]`;
-              } else {
-                payloadPreview = '[Position update]';
-              }
-            } else if (portnum === PortNum.NODEINFO_APP) {
-              // NODEINFO - show node name (if available)
-              const nodeInfo = processedPayload as any;
-              const longName = nodeInfo.longName || nodeInfo.long_name;
-              const shortName = nodeInfo.shortName || nodeInfo.short_name;
-              if (longName || shortName) {
-                payloadPreview = `[NodeInfo: ${longName || shortName}]`;
-              } else {
-                payloadPreview = '[NodeInfo update]';
-              }
-            } else if (portnum === PortNum.TELEMETRY_APP) {
-              // TELEMETRY - show telemetry type
-              const telemetry = processedPayload as any;
-              let telemetryType = 'Unknown';
-              if (telemetry.deviceMetrics || telemetry.device_metrics) {
-                telemetryType = 'Device';
-              } else if (telemetry.environmentMetrics || telemetry.environment_metrics) {
-                telemetryType = 'Environment';
-              } else if (telemetry.airQualityMetrics || telemetry.air_quality_metrics) {
-                telemetryType = 'Air Quality';
-              } else if (telemetry.powerMetrics || telemetry.power_metrics) {
-                telemetryType = 'Power';
-              } else if (telemetry.localStats || telemetry.local_stats) {
-                telemetryType = 'Local Stats';
-              } else if (telemetry.healthMetrics || telemetry.health_metrics) {
-                telemetryType = 'Health';
-              } else if (telemetry.hostMetrics || telemetry.host_metrics) {
-                telemetryType = 'Host';
-              } else if (telemetry.trafficManagementStats || telemetry.traffic_management_stats) {
-                telemetryType = 'TrafficManagement';
-              }
-              payloadPreview = `[Telemetry: ${telemetryType}]`;
-            } else if (portnum === PortNum.PAXCOUNTER_APP) {
-              // PAXCOUNTER - show WiFi and BLE counts
-              const pax = processedPayload as any;
-              payloadPreview = `[Paxcounter: WiFi=${pax.wifi || 0}, BLE=${pax.ble || 0}]`;
-            } else if (portnum === PortNum.TRACEROUTE_APP) {
-              // TRACEROUTE
-              payloadPreview = '[Traceroute]';
-            } else if (portnum === PortNum.WAYPOINT_APP) {
-              // WAYPOINT
-              const wp = processedPayload as any;
-              const wpExpire = Number(wp?.expire ?? 0);
-              const nowSec = Math.floor(Date.now() / 1000);
-              if (wpExpire > 0 && wpExpire <= nowSec) {
-                payloadPreview = `[Waypoint delete: id=${wp.id}]`;
-              } else {
-                payloadPreview = `[Waypoint: id=${wp?.id ?? '?'} ${wp?.name ?? ''}]`.trim();
-              }
-            } else if (portnum === PortNum.NEIGHBORINFO_APP) {
-              // NEIGHBORINFO
-              payloadPreview = '[NeighborInfo]';
-            } else if (portnum === PortNum.MESH_BEACON_APP) {
-              // MESH_BEACON (firmware 2.8+) - show beacon text and what's offered
-              const beacon = processedPayload as MeshBeaconPayload;
-              const text = typeof beacon?.message === 'string' ? beacon.message.substring(0, 60) : '';
-              const offers: string[] = [];
-              const offerChannelName = beacon?.offerChannel?.name || beacon?.offer_channel?.name;
-              if (offerChannelName) offers.push(`channel "${offerChannelName}"`);
-              const offerPreset = beacon?.offerPreset ?? beacon?.offer_preset;
-              if (offerPreset !== undefined && offerPreset !== null) offers.push(`preset ${offerPreset}`);
-              const offerSuffix = offers.length > 0 ? ` (offers ${offers.join(', ')})` : '';
-              payloadPreview = `[MeshBeacon: "${text}"${offerSuffix}]`;
-            } else if (portnum === PortNum.STORE_FORWARD_APP) {
-              // STORE & FORWARD - show request/response type and relevant details
-              const sf = processedPayload as any;
-              const rrVal = sf.rr ?? sf.requestResponse ?? 0;
-              const rrName = getStoreForwardRequestResponseName(rrVal);
-              if (rrVal === StoreForwardRequestResponse.ROUTER_TEXT_DIRECT || rrVal === StoreForwardRequestResponse.ROUTER_TEXT_BROADCAST) {
-                const textBytes = sf.text;
-                const preview = textBytes ? new TextDecoder('utf-8').decode(textBytes instanceof Uint8Array ? textBytes : new Uint8Array(textBytes)).substring(0, 60) : '';
-                payloadPreview = `[S&F ${rrName}: "${preview}"]`;
-              } else if (rrVal === StoreForwardRequestResponse.ROUTER_HEARTBEAT) {
-                payloadPreview = `[S&F Heartbeat: period=${sf.heartbeat?.period ?? 0}s]`;
-              } else if (rrVal === StoreForwardRequestResponse.ROUTER_STATS) {
-                payloadPreview = `[S&F Stats: saved=${sf.stats?.messagesSaved ?? 0}/${sf.stats?.messagesMax ?? 0}]`;
-              } else if (rrVal === StoreForwardRequestResponse.ROUTER_HISTORY) {
-                payloadPreview = `[S&F History: ${sf.history?.historyMessages ?? 0} msgs]`;
-              } else {
-                payloadPreview = `[S&F ${rrName}]`;
-              }
-            } else if (portnum === PortNum.ATAK_PLUGIN) {
-              payloadPreview = formatTakPreview(
-                processedPayload, meshPacket.decoded.payload.length);
-              // decodedPayload keeps the decoded TAKPacket object → renders as JSON in the detail view.
-            } else if (portnum === PortNum.ATAK_PLUGIN_V2) {
-              // #4317: decoded TAKPacketV2 renders as JSON in the detail view;
-              // when decode fell back (missing dictionary, corrupt frame) the
-              // preview names the dictionary and the raw-bytes dump stays
-              // suppressed as before.
-              payloadPreview = formatTakV2Preview(processedPayload, meshPacket.decoded.payload);
-              if (processedPayload instanceof Uint8Array) {
-                decodedPayload = null; // suppress raw-Uint8Array dump into metadata.decoded_payload
-              }
-            } else if (portnum === PortNum.ATAK_FORWARDER) {
-              payloadPreview = `[ATAK Forwarder (not decoded), ${meshPacket.decoded.payload.length} bytes]`;
+            decodedPayload = meshtasticProtobufService.processPayload(portnum, rawPayloadBytes);
+            payloadPreview = formatRichPayloadPreview(portnum, portnumName, decodedPayload, rawPayloadBytes);
+            if (portnum === PortNum.ATAK_PLUGIN_V2 && decodedPayload instanceof Uint8Array) {
               decodedPayload = null;
-            } else {
-              payloadPreview = `[${portnumName}]`;
+            } else if (portnum === PortNum.ATAK_FORWARDER) {
+              decodedPayload = null;
+            } else if (decodedPayload instanceof Uint8Array) {
+              decodedPayload = sanitizePayloadForJson(decodedPayload);
+            } else if (decodedPayload && typeof decodedPayload === 'object') {
+              decodedPayload = sanitizePayloadForJson(decodedPayload);
             }
-          } catch (error) {
+          } catch (_error) {
             payloadPreview = `[${portnumName}]`;
           }
         }
 
-        // Build metadata JSON
-        const metadata: any = {
-          id: meshPacket.id,
-          rx_time: meshPacket.rxTime,
-          rx_snr: meshPacket.rxSnr,
-          rx_rssi: meshPacket.rxRssi,
-          hop_limit: meshPacket.hopLimit,
-          hop_start: meshPacket.hopStart,
-          want_ack: meshPacket.wantAck,
-          priority: meshPacket.priority,
-          transport_mechanism: meshPacket.transportMechanism
-        };
-
-        // XEdDSA flag has its own packet_log column; only mirror it into the
-        // metadata blob when actually signed (like encrypted_payload) so every
-        // pre-2.8 packet doesn't carry a redundant undefined field. (#3923)
-        if (meshPacket.xeddsaSigned) {
-          metadata.xeddsa_signed = true;
-        }
-
-        // Ack proof verdict (#5279) on a ROUTING_APP ack/nak, from this
-        // packet's own decode. Metadata only, no packet_log column (decided);
-        // stored as the enum number, only when the radio reported one.
-        if (portnum === PortNum.ROUTING_APP) {
-          const ackProofStatus = readAckProofStatus(meshPacket);
-          if (ackProofStatus !== undefined) {
-            metadata.ack_proof_status = ackProofStatus;
-          }
-        }
-
-        // Include encrypted payload bytes if packet is encrypted
-        if (isEncrypted && meshPacket.encrypted) {
-          // Convert Uint8Array to hex string for storage
-          metadata.encrypted_payload = Buffer.from(meshPacket.encrypted).toString('hex');
-        }
-
-        // Include decoded payload for non-encrypted packets
-        // Use loose equality to exclude both null and undefined
-        if (decodedPayload != null) {
-          metadata.decoded_payload = decodedPayload;
-        }
-
-        // Impersonation check (#2584): a packet claiming from == our local node
-        // that reaches here (phantom-internal packets were already filtered out
-        // above) arrived over the air, so it is a reception, not our own 'tx'.
-        const spoof = this.assessLocalSpoof(meshPacket);
-
-        // Drop exact-duplicate receptions the firmware delivers twice, or that a
-        // reconnect/PhoneAPI NodeDB replay re-delivers, from the Packet Monitor
-        // (#4811, #5034). The key folds in relay_node + transport, so a
-        // rebroadcast via a different relay or the same packet over LoRa vs MQTT
-        // keeps its own row, and rx_time, so a genuine re-reception of the same
-        // id survives while a replay of a cached one collapses. On RF the window
-        // is hours (a same-(id,relay,rx_time) repeat there cannot be real); MQTT
-        // and multicast UDP keep the short window because per-gateway receptions
-        // of one id are real data. Only guard when we have a real packet id
-        // (0/absent = unknown, never collapse). Genuine local TX is logged on a
-        // different path and is never deduped here.
         const dedupPacketId = meshPacket.id ? Number(meshPacket.id) : 0;
-        // NOTE: rx_time is the device's receive clock in unix SECONDS (protobuf
-        // uint32), not the milliseconds of the `Date.now()` below. The mixed
-        // units are harmless here because rx_time only ever becomes an opaque
-        // token in the dedup key — it is never compared against the ms clock or
-        // used as a duration. Do not start doing arithmetic across the two.
         const dedupRxTime = meshPacket.rxTime != null ? Number(meshPacket.rxTime) : null;
         const packetLogNow = Date.now();
-        if (isNodeDbReplayForPacketLog(
+        const isReplay = isNodeDbReplayForPacketLog(
           resolveRadioPacketTransport(meshPacket),
           dedupRxTime,
           meshPacket.rxRssi,
           packetLogNow,
           { fromNum, packetId: dedupPacketId }
-        )) {
-          // Firmware 2.8 NodeDB replay (#5426): cached history, not a reception.
-          logger.debug(`📦 Skipping NodeDB-replay packet-log entry for id ${dedupPacketId} from ${fromNum}`);
-        } else if (dedupPacketId && isDuplicatePacketLog(
+        );
+        const isDup = !isReplay && !!dedupPacketId && isDuplicatePacketLog(
           this.recentPacketLogKeys,
           packetLogDedupKey(
             fromNum,
@@ -7270,47 +7297,157 @@ class MeshtasticManager implements ISourceManager {
           ),
           packetLogNow,
           dedupTtlForTransport(meshPacket.transportMechanism)
-        )) {
-          logger.debug(`📦 Skipping duplicate packet-log entry for id ${dedupPacketId} from ${fromNum}`);
-        } else {
-        void packetLogService.logPacket({
-          packet_id: meshPacket.id ?? undefined,
-          timestamp: Date.now(), // Use server time in ms for consistent ordering (rxTime preserved in metadata.rx_time)
-          from_node: fromNum,
-          from_node_id: fromNodeId ?? undefined,
-          to_node: toNum ?? undefined,
-          to_node_id: toNodeId ?? undefined,
-          channel: meshPacket.channel ?? undefined,
-          portnum: portnum,
-          portnum_name: portnumName,
-          encrypted: isEncrypted,
-          snr: meshPacket.rxSnr ?? undefined,
-          rssi: meshPacket.rxRssi ?? undefined,
-          hop_limit: meshPacket.hopLimit ?? undefined,
-          hop_start: meshPacket.hopStart ?? undefined,
-          relay_node: meshPacket.relayNode ?? undefined,
-          payload_size: meshPacket.decoded?.payload?.length ?? meshPacket.encrypted?.length ?? undefined,
-          want_ack: meshPacket.wantAck ?? false,
-          priority: meshPacket.priority ?? undefined,
-          payload_preview: payloadPreview ?? undefined,
-          metadata: JSON.stringify(metadata),
-          // Firmware 2.8 XEdDSA signature-verified flag (#3923); undefined
-          // (pre-2.8 firmware) stays NULL = unknown.
-          xeddsa_signed: meshPacket.xeddsaSigned ?? undefined,
-          // 'tx' ONLY for genuine local transmissions (internal, fresh, no RX
-          // metadata). A spoofed packet claiming our node number is a reception.
-          direction: spoof.isGenuineLocalTx ? 'tx' : 'rx',
-          spoof_suspected: spoof.spoofSuspected || undefined,
-          decrypted_by: decryptedBy ?? undefined,
-          decrypted_channel_id: decryptedChannelId ?? undefined,
-          // #5101: resolveRadioPacketTransport, not `?? LORA` — a packet with no
-          // explicit mechanism but viaMqtt=true arrived over the node's MQTT uplink.
-          // Still preserves an explicit 0 (INTERNAL).
-          transport_mechanism: resolveRadioPacketTransport(meshPacket),
-          sourceId: this.sourceId,
-        });
-        } // end else (not a duplicate packet-log entry)
-        } // end else (not internal packet)
+        );
+        if (isReplay) debugReasons.push('nodedb_replay');
+        if (isDup) debugReasons.push('duplicate');
+
+        const spoof = this.assessLocalSpoof(meshPacket);
+
+        // Record rich post-decrypt, decoded entry into Debug Stream
+        if (debugStreamActive) {
+          const [fromLabel, toLabel] = await Promise.all([
+            this.resolveDebugNodeLabel(fromNum),
+            this.resolveDebugNodeLabel(toNum),
+          ]);
+          const exposeDebugDecrypt = decryptedBy !== 'server' || allowDebugDecrypt;
+          const debugEntry = formatMeshPacketDebugEntry({
+            packetId: meshPacket.id ?? null,
+            fromNum,
+            toNum,
+            fromLabel,
+            toLabel,
+            channel: meshPacket.channel ?? null,
+            portnum,
+            portnumName,
+            isEncrypted: isEncrypted || !exposeDebugDecrypt,
+            decryptedBy: exposeDebugDecrypt ? decryptedBy : null,
+            decryptedChannelName: exposeDebugDecrypt ? decryptedChannelName : null,
+            decryptedChannelId: exposeDebugDecrypt ? decryptedChannelId : null,
+            decodedPayload: exposeDebugDecrypt ? decodedPayload : null,
+            payloadPreview: exposeDebugDecrypt ? payloadPreview : null,
+            rxSnr: meshPacket.rxSnr ?? null,
+            rxRssi: meshPacket.rxRssi ?? null,
+            hopLimit: meshPacket.hopLimit ?? null,
+            hopStart: meshPacket.hopStart ?? null,
+            relayNode: meshPacket.relayNode ?? null,
+            transportMechanism: resolveRadioPacketTransport(meshPacket),
+            viaMqtt: meshPacket.viaMqtt,
+            pkiEncrypted: meshPacket.pkiEncrypted,
+            encryptedBytesLength: meshPacket.encrypted?.length ?? null,
+            rawPayloadBytes,
+            requestId: meshPacket.decoded?.requestId ?? null,
+            replyId: meshPacket.decoded?.replyId ?? null,
+            debugReasons,
+            direction: spoof.isGenuineLocalTx ? 'tx' : 'rx',
+          });
+          void radioDebugLogService.logEntry({
+            sourceId: this.sourceId,
+            timestamp: Date.now(),
+            direction: spoof.isGenuineLocalTx ? 'tx' : 'rx',
+            frame_type: debugEntry.frame_type,
+            level: debugEntry.level,
+            level_name: debugEntry.level_name,
+            log_source: debugEntry.log_source,
+            from_radio_id: context?.fromRadioId ?? null,
+            portnum: debugEntry.portnum ?? null,
+            portnum_name: debugEntry.portnum_name ?? null,
+            from_node: debugEntry.from_node ?? null,
+            to_node: debugEntry.to_node ?? null,
+            decrypt_status: debugEntry.decrypt_status ?? null,
+            summary: debugEntry.summary,
+            details_json: debugEntry.details_json,
+            raw_hex: context?.rawWireHex ?? null,
+          });
+        }
+
+        // Write to packet_log (network traffic table; debug-only rows tagged so
+        // Packets tab can strictly exclude them via include_debug=false).
+        if (packetLogEnabled) {
+          if (!debugModeEnabled && (isExcludedLocal || isPhantom)) {
+            // Skip logging - internal packets, not actual mesh traffic
+          } else if (!debugModeEnabled && isReplay) {
+            logger.debug(`📦 Skipping NodeDB-replay packet-log entry for id ${dedupPacketId} from ${fromNum}`);
+          } else if (!debugModeEnabled && isDup) {
+            logger.debug(`📦 Skipping duplicate packet-log entry for id ${dedupPacketId} from ${fromNum}`);
+          } else {
+            const bitfield = meshPacket.decoded?.bitfield;
+            const metadata: any = {
+              id: meshPacket.id,
+              rx_time: meshPacket.rxTime,
+              rx_snr: meshPacket.rxSnr,
+              rx_rssi: meshPacket.rxRssi,
+              hop_limit: meshPacket.hopLimit,
+              hop_start: meshPacket.hopStart,
+              relay_node: meshPacket.relayNode,
+              next_hop: meshPacket.nextHop,
+              want_ack: meshPacket.wantAck,
+              priority: meshPacket.priority,
+              transport_mechanism: meshPacket.transportMechanism,
+              ...(meshPacket.viaMqtt !== undefined ? { via_mqtt: meshPacket.viaMqtt } : {}),
+              ...(meshPacket.pkiEncrypted !== undefined ? { pki_encrypted: meshPacket.pkiEncrypted } : {}),
+              ...(meshPacket.delayed !== undefined ? { delayed: meshPacket.delayed } : {}),
+              ...(meshPacket.publicKey && meshPacket.publicKey.length > 0
+                ? { public_key: Buffer.from(meshPacket.publicKey).toString('hex') }
+                : {}),
+              ...(meshPacket.decoded?.requestId ? { request_id: meshPacket.decoded.requestId } : {}),
+              ...(meshPacket.decoded?.replyId ? { reply_id: meshPacket.decoded.replyId } : {}),
+              ...(meshPacket.decoded?.emoji ? { emoji: meshPacket.decoded.emoji } : {}),
+              ...(meshPacket.decoded?.wantResponse !== undefined ? { want_response: meshPacket.decoded.wantResponse } : {}),
+              ...(bitfield !== undefined ? { bitfield, ok_to_mqtt: (Number(bitfield) & 1) !== 0 } : {}),
+              ...(meshPacket.decoded?.source ? { decoded_source: meshPacket.decoded.source } : {}),
+              ...(meshPacket.decoded?.dest ? { decoded_dest: meshPacket.decoded.dest } : {}),
+            };
+            if (meshPacket.xeddsaSigned) {
+              metadata.xeddsa_signed = true;
+            }
+            if (portnum === PortNum.ROUTING_APP) {
+              const ackProofStatus = readAckProofStatus(meshPacket);
+              if (ackProofStatus !== undefined) {
+                metadata.ack_proof_status = ackProofStatus;
+              }
+            }
+            if (isEncrypted && meshPacket.encrypted) {
+              metadata.encrypted_payload = Buffer.from(meshPacket.encrypted).toString('hex');
+            }
+            if (decodedPayload != null) {
+              metadata.decoded_payload = decodedPayload;
+            }
+            const isDebugOnly = debugReasons.length > 0;
+            if (isDebugOnly) {
+              metadata.debug_reasons = debugReasons;
+            }
+            void packetLogService.logPacket({
+              packet_id: meshPacket.id ?? undefined,
+              timestamp: Date.now(),
+              from_node: fromNum,
+              from_node_id: fromNodeId ?? undefined,
+              to_node: toNum ?? undefined,
+              to_node_id: toNodeId ?? undefined,
+              channel: meshPacket.channel ?? undefined,
+              portnum: portnum,
+              portnum_name: portnumName,
+              encrypted: isEncrypted,
+              snr: meshPacket.rxSnr ?? undefined,
+              rssi: meshPacket.rxRssi ?? undefined,
+              hop_limit: meshPacket.hopLimit ?? undefined,
+              hop_start: meshPacket.hopStart ?? undefined,
+              relay_node: meshPacket.relayNode ?? undefined,
+              payload_size: meshPacket.decoded?.payload?.length ?? meshPacket.encrypted?.length ?? undefined,
+              want_ack: meshPacket.wantAck ?? false,
+              priority: meshPacket.priority ?? undefined,
+              payload_preview: payloadPreview ?? undefined,
+              metadata: safeJson(metadata),
+              xeddsa_signed: meshPacket.xeddsaSigned ?? undefined,
+              direction: spoof.isGenuineLocalTx ? 'tx' : 'rx',
+              spoof_suspected: spoof.spoofSuspected || undefined,
+              decrypted_by: decryptedBy ?? undefined,
+              decrypted_channel_id: decryptedChannelId ?? undefined,
+              transport_mechanism: resolveRadioPacketTransport(meshPacket),
+              sourceId: this.sourceId,
+              ...(isDebugOnly ? { is_debug_only: true } : {}),
+            });
+          }
+        }
       }
     } catch (error) {
       logger.error('❌ Failed to log packet:', error);
@@ -12491,6 +12628,13 @@ class MeshtasticManager implements ISourceManager {
     this.recordAutomationPacket(packetId, options?.origin);
     await this.transport.send(frame);
     if (pkiTarget) void this.reliablePki.track(packetId, destination, { wantAck: true, wantResponse: true });
+    await this.logOutgoingPacket(
+      PortNum.TELEMETRY_APP,
+      destination,
+      channel,
+      '[Telemetry request: localStats]',
+      { packetId, requestId, hopLimit, telemetryType: 'localStats' }
+    );
 
     // Broadcast to virtual node clients (including packet monitor) for visibility.
     const virtualNodeServer = this.virtualNodeServer;
@@ -12517,6 +12661,33 @@ class MeshtasticManager implements ISourceManager {
 
     try {
       await this.transport.send(data);
+      void this.logOutgoingToRadioDebug(data);
+      const packetLogOn = await packetLogService.isEnabled();
+      const debugStreamOn = await this.isDebugStreamActive();
+      if (packetLogOn || debugStreamOn) {
+        const toRadio = await meshtasticProtobufService.parseToRadio?.(data);
+        if (toRadio?.packet && this.localNodeInfo?.nodeNum) {
+          const pkt = toRadio.packet;
+          const dest = pkt.to != null ? Number(pkt.to) >>> 0 : 0xffffffff;
+          const localNum = this.localNodeInfo.nodeNum >>> 0;
+          const portnum = meshtasticProtobufService.normalizePortNum(pkt.decoded?.portnum) ?? 0;
+          const portnumName = meshtasticProtobufService.getPortNumName(portnum);
+          const rawBytes = pkt.decoded?.payload
+            ? (pkt.decoded.payload instanceof Uint8Array ? pkt.decoded.payload : new Uint8Array(pkt.decoded.payload))
+            : null;
+          const decoded = rawBytes ? meshtasticProtobufService.processPayload(portnum, rawBytes) : null;
+          const preview = rawBytes
+            ? formatRichPayloadPreview(portnum, portnumName, decoded, rawBytes)
+            : `[${portnumName}]`;
+          const isLocalOnly = dest === localNum;
+          await this.logOutgoingPacket(portnum, dest, pkt.channel ?? 0, preview, {
+            packetId: pkt.id,
+            via_virtual_node: true,
+            ...(isLocalOnly ? { is_debug_only: true, debug_reasons: ['virtual_node_local_tx'] } : {}),
+            skipDebugLog: true,
+          });
+        }
+      }
       logger.debug(`📤 Raw message forwarded to physical node (${data.length} bytes)`);
     } catch (error) {
       logger.error('Error sending raw message:', error);
@@ -16550,6 +16721,7 @@ class MeshtasticManager implements ISourceManager {
       throw new Error('Not connected to Meshtastic node');
     }
     await this.transport.send(adminPacket);
+    void this.logOutgoingToRadioDebug(adminPacket, 'LocalAdminPacket');
   }
 
   /** Drop a node from the connected radio's local-database tracking set. */

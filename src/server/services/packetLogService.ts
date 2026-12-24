@@ -89,6 +89,8 @@ class PacketLogService {
     search?: string;
     untilTs?: number;
     untilId?: number;
+    include_debug?: boolean;
+    sort?: 'asc' | 'desc';
   }): Promise<DbPacketLog[]> {
     return databaseService.getPacketLogsAsync(options);
   }
@@ -137,6 +139,7 @@ class PacketLogService {
     sourceId?: string;
     search?: string;
     visibility?: PacketVisibility;
+    include_debug?: boolean;
   }): Promise<number> {
     return databaseService.getPacketLogCountAsync(options || {});
   }
@@ -162,6 +165,16 @@ class PacketLogService {
   async isEnabled(): Promise<boolean> {
     const enabled = await databaseService.getSettingAsync('packet_log_enabled');
     return enabled === '1';
+  }
+
+  /**
+   * Check if debug/verbose packet logging mode is enabled
+   */
+  async isDebugModeEnabled(): Promise<boolean> {
+    const enabled = await this.isEnabled();
+    if (!enabled) return false;
+    const debugMode = await databaseService.getSettingAsync('packet_log_debug_mode');
+    return debugMode === '1';
   }
 
   /**

@@ -23,6 +23,7 @@ export * from './conversationReadState.js';
 
 // Packet logging
 export * from './packets.js';
+export * from './radioDebugLog.js';
 export * from './mqttPacketLog.js';
 export * from './mqttOkToMqttViolations.js';
 

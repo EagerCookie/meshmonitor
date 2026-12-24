@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { Filter, Trash2, ExternalLink, Download, Pause, Play, Circle, Square } from 'lucide-react';
-import { PacketLog, PacketFilters } from '../types/packet';
-import { clearPackets, exportPackets, getRelayNodes, getPacketStats } from '../services/packetApi';
+import { Filter, Trash2, ExternalLink, Download, Pause, Play, Circle, Square, Bug, ArrowUp, ArrowDown } from 'lucide-react';
+import { PacketLog, PacketFilters, RadioDebugLogFilters } from '../types/packet';
+import { clearPackets, exportPackets, getRelayNodes, getPacketStats, clearDebugLogs, exportDebugLogs } from '../services/packetApi';
 import { RelayNodeOption } from '../types/packet';
 import apiService from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
@@ -31,6 +31,8 @@ import './PacketMonitorPanel.css';
 import { UiIcon } from './icons';
 import PacketHiddenChip from './PacketHiddenChip';
 import { formatAckProofStatus } from '../utils/ackProof';
+import { RadioDebugStreamView } from './packets/RadioDebugStreamView';
+import debugStyles from './packets/RadioDebugStreamView.module.css';
 
 interface PacketMonitorPanelProps {
   onClose: () => void;
@@ -104,11 +106,35 @@ const PacketMonitorPanel: React.FC<PacketMonitorPanelProps> = ({ onClose, onNode
   // — "Pause" below is client-side auto-scroll only.
   const [captureEnabled, setCaptureEnabled] = useState<boolean | null>(null);
   const [togglingCapture, setTogglingCapture] = useState(false);
+  const [debugMode, setDebugMode] = useState<boolean | null>(null);
+  const [togglingDebug, setTogglingDebug] = useState(false);
+  const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>(() =>
+    safeJsonParse<'desc' | 'asc'>(localStorage.getItem('packetMonitor.sortOrder'), 'desc') === 'asc' ? 'asc' : 'desc'
+  );
+  const [activeTab, setActiveTab] = useState<'packets' | 'debug'>(() =>
+    safeJsonParse<'packets' | 'debug'>(localStorage.getItem('packetMonitor.activeTab'), 'packets') === 'debug' ? 'debug' : 'packets'
+  );
+  const [debugTotals, setDebugTotals] = useState<{ total: number; shown: number }>({ total: 0, shown: 0 });
+  const [debugRefreshToken, setDebugRefreshToken] = useState(0);
+  const debugFiltersRef = useRef<RadioDebugLogFilters>({});
+
+  useEffect(() => {
+    localStorage.setItem('packetMonitor.sortOrder', JSON.stringify(sortOrder));
+  }, [sortOrder]);
+
+  useEffect(() => {
+    localStorage.setItem('packetMonitor.activeTab', JSON.stringify(activeTab));
+  }, [activeTab]);
 
   useEffect(() => {
     let cancelled = false;
     getPacketStats(sourceId ?? undefined)
-      .then(stats => { if (!cancelled) setCaptureEnabled(stats.enabled); })
+      .then(stats => {
+        if (!cancelled) {
+          setCaptureEnabled(stats.enabled);
+          setDebugMode(stats.debugMode ?? false);
+        }
+      })
       .catch(() => { /* leave unknown; button stays hidden */ });
     return () => { cancelled = true; };
   }, [sourceId]);
@@ -128,6 +154,39 @@ const PacketMonitorPanel: React.FC<PacketMonitorPanelProps> = ({ onClose, onNode
       setTogglingCapture(false);
     }
   }, [captureEnabled]);
+
+  const handleToggleDebugMode = useCallback(async () => {
+    const next = !debugMode;
+    setTogglingDebug(true);
+    try {
+      await apiService.post('/api/settings', {
+        ...(next ? { packet_log_enabled: '1' } : {}),
+        packet_log_debug_mode: next ? '1' : '0',
+      });
+      if (next) setCaptureEnabled(true);
+      setDebugMode(next);
+    } catch (error) {
+      console.error('Failed to toggle debug packet mode:', error);
+    } finally {
+      setTogglingDebug(false);
+    }
+  }, [debugMode]);
+
+  const handleEnableDebugModeFromBanner = useCallback(async () => {
+    setTogglingDebug(true);
+    try {
+      await apiService.post('/api/settings', {
+        packet_log_debug_mode: '1',
+      });
+      setDebugMode(true);
+    } finally {
+      setTogglingDebug(false);
+    }
+  }, []);
+
+  const handleDebugTotalChange = useCallback((tTotal: number, tShown: number) => {
+    setDebugTotals(prev => (prev.total === tTotal && prev.shown === tShown ? prev : { total: tTotal, shown: tShown }));
+  }, []);
 
   /**
    * Filter options for the two node comboboxes (#4512). `keywords` carries the
@@ -192,9 +251,15 @@ const PacketMonitorPanel: React.FC<PacketMonitorPanelProps> = ({ onClose, onNode
   }, [deviceInfo?.localNodeInfo?.nodeId]);
 
   const queryFilters = useMemo<PacketFilters>(
-    () => ({ ...filters, since: windowToSince(timeWindow) }),
+    () => ({
+      ...filters,
+      since: windowToSince(timeWindow),
+      // Keep the Packets tab focused strictly on mesh network traffic (RX/TX).
+      include_debug: false,
+      sort: sortOrder,
+    }),
     // `since` is fixed when the window changes: re-deriving it per render would refetch forever.
-    [filters, timeWindow],
+    [filters, timeWindow, sortOrder],
   );
 
   // Use the packets hook for all data fetching
@@ -285,8 +350,13 @@ const PacketMonitorPanel: React.FC<PacketMonitorPanelProps> = ({ onClose, onNode
     }
 
     try {
-      await clearPackets();
-      void fetchPackets();
+      if (activeTab === 'debug') {
+        await clearDebugLogs(sourceId ?? undefined);
+        setDebugRefreshToken(n => n + 1);
+      } else {
+        await clearPackets();
+        void fetchPackets();
+      }
     } catch (error) {
       console.error('Failed to clear packets:', error);
       alert(t('packet_monitor.clear_failed'));
@@ -425,9 +495,13 @@ const PacketMonitorPanel: React.FC<PacketMonitorPanelProps> = ({ onClose, onNode
   // Export packets to JSONL (server-side)
   const handleExport = () => {
     try {
-      // Use backend export endpoint with current filters
-      // Note: hideOwnPackets is a client-side filter and not passed to backend
-      void exportPackets(sourceId ? { ...queryFilters, sourceId } : queryFilters);
+      if (activeTab === 'debug') {
+        void exportDebugLogs(debugFiltersRef.current);
+      } else {
+        // Use backend export endpoint with current filters
+        // Note: hideOwnPackets is a client-side filter and not passed to backend
+        void exportPackets(sourceId ? { ...queryFilters, sourceId } : queryFilters);
+      }
     } catch (error) {
       console.error('Failed to export packets:', error);
       alert(t('packet_monitor.export_failed'));
@@ -460,14 +534,51 @@ const PacketMonitorPanel: React.FC<PacketMonitorPanelProps> = ({ onClose, onNode
       <div className={`packet-monitor-panel${standalone ? ' packet-monitor-standalone' : ''}`}>
         <div className="packet-monitor-header">
           <h3>{t('packet_monitor.title')}</h3>
+          <div className={debugStyles.tabsBar}>
+            <button
+              type="button"
+              className={`${debugStyles.tabBtn}${activeTab === 'packets' ? ` ${debugStyles.tabBtnActive}` : ''}`}
+              onClick={() => setActiveTab('packets')}
+            >
+              {t('packet_monitor.tab_packets', 'Packets')}
+            </button>
+            <button
+              type="button"
+              className={`${debugStyles.tabBtn}${activeTab === 'debug' ? ` ${debugStyles.tabBtnActive}` : ''}`}
+              onClick={() => setActiveTab('debug')}
+            >
+              {t('packet_monitor.tab_debug_stream', 'Debug Stream')}
+            </button>
+          </div>
           <div
             className="packet-count"
-            title={t('packet_monitor.count_tooltip', { shown: packets.length, total })}
+            title={t('packet_monitor.count_tooltip', {
+              shown: activeTab === 'debug' ? debugTotals.shown : packets.length,
+              total: activeTab === 'debug' ? debugTotals.total : total,
+            })}
           >
-            {t('packet_monitor.count', { shown: packets.length, total })}
+            {t('packet_monitor.count', {
+              shown: activeTab === 'debug' ? debugTotals.shown : packets.length,
+              total: activeTab === 'debug' ? debugTotals.total : total,
+            })}
           </div>
-          <PacketHiddenChip count={hiddenCount} onClick={() => setShowFilters(true)} />
+          {activeTab === 'packets' && (
+            <PacketHiddenChip count={hiddenCount} onClick={() => setShowFilters(true)} />
+          )}
           <div className="header-controls">
+            {canWriteSettings && debugMode !== null && (
+              <button
+                className={`control-btn${debugMode ? ` ${debugStyles.debugActiveBtn}` : ''}`}
+                onClick={handleToggleDebugMode}
+                disabled={togglingDebug}
+                title={debugMode
+                  ? t('packet_monitor.debug_mode_on', 'Debug logging ON (click to switch to normal mode)')
+                  : t('packet_monitor.debug_mode_off', 'Debug logging OFF (click to capture FromRadio/LogRecord & local/internal packets)')}
+                aria-label={t('packet_monitor.toggle_debug_mode', 'Toggle debug packet logging')}
+              >
+                <Bug size={14} />
+              </button>
+            )}
             {canWriteSettings && captureEnabled !== null && (
               <button
                 className={`control-btn${captureEnabled ? ' danger' : ''}`}
@@ -495,7 +606,7 @@ const PacketMonitorPanel: React.FC<PacketMonitorPanelProps> = ({ onClose, onNode
               onClick={handleExport}
               title={t('packet_monitor.export_title')}
               aria-label={t('packet_monitor.export_title')}
-              disabled={total === 0}
+              disabled={(activeTab === 'debug' ? debugTotals.total : total) === 0}
             >
               <Download size={14} />
             </button>
@@ -513,6 +624,21 @@ const PacketMonitorPanel: React.FC<PacketMonitorPanelProps> = ({ onClose, onNode
           </div>
         </div>
 
+        {activeTab === 'debug' ? (
+          <RadioDebugStreamView
+            sourceId={sourceId}
+            canWriteSettings={canWriteSettings}
+            debugMode={debugMode}
+            onEnableDebugMode={handleEnableDebugModeFromBanner}
+            autoScroll={autoScroll}
+            showFilters={showFilters}
+            onTotalChange={handleDebugTotalChange}
+            refreshToken={debugRefreshToken}
+            currentFiltersRef={debugFiltersRef}
+            nodes={nodes}
+          />
+        ) : (
+        <>
         {showFilters && (
           <div className="packet-filters">
             <PacketSearchInput
@@ -616,7 +742,16 @@ const PacketMonitorPanel: React.FC<PacketMonitorPanelProps> = ({ onClose, onNode
               <span>{t('packet_monitor.filter.hide_own')}</span>
             </label>
 
-            <button onClick={() => { setFilters({}); setTimeWindow('all'); }} className="clear-filters-btn">
+            <select
+              value={sortOrder}
+              onChange={e => setSortOrder(e.target.value === 'asc' ? 'asc' : 'desc')}
+              title={t('packet_monitor.sort_label', 'Sort by date')}
+            >
+              <option value="desc">{t('packet_monitor.sort_newest', 'Newest first')}</option>
+              <option value="asc">{t('packet_monitor.sort_oldest', 'Oldest first')}</option>
+            </select>
+
+            <button onClick={() => { setFilters({}); setTimeWindow('all'); setSortOrder('desc'); }} className="clear-filters-btn">
               {t('packet_monitor.filter.clear')}
             </button>
           </div>
@@ -667,8 +802,26 @@ const PacketMonitorPanel: React.FC<PacketMonitorPanelProps> = ({ onClose, onNode
                     <th style={{ width: '60px' }}>#</th>
                     <th style={{ width: '35px' }}>{t('packet_monitor.column.dir')}</th>
                     <th style={{ width: '45px' }}>{t('packet_monitor.column.via')}</th>
-                    <th style={{ width: '55px' }}>{t('packet_monitor.column.date')}</th>
-                    <th style={{ width: '110px' }}>{t('packet_monitor.column.time')}</th>
+                    <th
+                      style={{ width: '65px', cursor: 'pointer', userSelect: 'none' }}
+                      onClick={() => setSortOrder(prev => (prev === 'asc' ? 'desc' : 'asc'))}
+                      title={t('packet_monitor.sort_toggle_tooltip', 'Click to toggle newest/oldest sort')}
+                    >
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                        {t('packet_monitor.column.date')}
+                        {sortOrder === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />}
+                      </span>
+                    </th>
+                    <th
+                      style={{ width: '110px', cursor: 'pointer', userSelect: 'none' }}
+                      onClick={() => setSortOrder(prev => (prev === 'asc' ? 'desc' : 'asc'))}
+                      title={t('packet_monitor.sort_toggle_tooltip', 'Click to toggle newest/oldest sort')}
+                    >
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                        {t('packet_monitor.column.time')}
+                        {sortOrder === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />}
+                      </span>
+                    </th>
                     <th style={{ width: '140px' }}>{t('packet_monitor.column.from')}</th>
                     <th style={{ width: '140px' }}>{t('packet_monitor.column.to')}</th>
                     <th style={{ width: '120px' }}>{t('packet_monitor.column.type')}</th>
@@ -822,6 +975,14 @@ const PacketMonitorPanel: React.FC<PacketMonitorPanelProps> = ({ onClose, onNode
                             title={packet.portnum_name || ''}
                           >
                             {packet.portnum_name || packet.portnum}
+                            {packet.is_debug_only && (
+                              <span
+                                className={debugStyles.debugBadge}
+                                title={t('packet_monitor.debug_only_tooltip', 'Captured under debug packet mode (local admin/routing, internal, replay, or duplicate)')}
+                              >
+                                DBG
+                              </span>
+                            )}
                             {/* Firmware 2.8 XEdDSA: device verified the packet's signature (#3923) */}
                             {packet.xeddsa_signed && (
                               <span
@@ -928,6 +1089,8 @@ const PacketMonitorPanel: React.FC<PacketMonitorPanelProps> = ({ onClose, onNode
             </div>
           )}
         </div>
+        </>
+        )}
       </div>
       {/* Render modal as a portal to document.body to avoid overflow:hidden issues */}
       {selectedPacket &&

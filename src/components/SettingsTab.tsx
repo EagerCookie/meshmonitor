@@ -212,6 +212,12 @@ interface SettingsDraft {
   packetLogEnabled: boolean;
   packetLogMaxCount: number;
   packetLogMaxAgeHours: number;
+  packetLogDebugMode: boolean;
+  radioDebugLogMaxCount: number;
+  radioDebugLogMaxAgeHours: number;
+  debugCaptureLogRecords: boolean;
+  debugCaptureConfigFrames: boolean;
+  debugDecryptPackets: boolean;
   homoglyphEnabled: boolean;
   localStatsIntervalMinutes: number;
   // TX-target window when maxNodeAgeHours is 0 ("unlimited", #5376). Per-source,
@@ -588,6 +594,12 @@ const SettingsTab: React.FC<SettingsTabProps> = ({
     packetLogEnabled: false,
     packetLogMaxCount: 1000,
     packetLogMaxAgeHours: 24,
+    packetLogDebugMode: false,
+    radioDebugLogMaxCount: 5000,
+    radioDebugLogMaxAgeHours: 24,
+    debugCaptureLogRecords: true,
+    debugCaptureConfigFrames: true,
+    debugDecryptPackets: true,
     homoglyphEnabled: false,
     localStatsIntervalMinutes: NODE_DISPLAY_NUMERIC_DEFAULTS.localStatsIntervalMinutes,
     txTargetMaxAgeHoursWhenUnlimited: TX_TARGET_MAX_AGE_HOURS_WHEN_UNLIMITED_DEFAULT,
@@ -633,7 +645,17 @@ const SettingsTab: React.FC<SettingsTabProps> = ({
   // initial* snapshots: category-C "pristine baseline" for server-only settings with no
   // prop/context home (dirty-tracked against these instead of a prop/context value — see
   // buildBaseline/baseline below). Populated by the server-fetch effect.
-  const [initialPacketMonitorSettings, setInitialPacketMonitorSettings] = useState({ enabled: false, maxCount: 1000, maxAgeHours: 24 });
+  const [initialPacketMonitorSettings, setInitialPacketMonitorSettings] = useState({
+    enabled: false,
+    maxCount: 1000,
+    maxAgeHours: 24,
+    debugMode: false,
+    debugLogMaxCount: 5000,
+    debugLogMaxAgeHours: 24,
+    debugCaptureLogRecords: true,
+    debugCaptureConfigFrames: true,
+    debugDecryptPackets: true,
+  });
   const [initialHomoglyphEnabled, setInitialHomoglyphEnabled] = useState(false);
   const [initialLocalStatsIntervalMinutes, setInitialLocalStatsIntervalMinutes] = useState<number>(NODE_DISPLAY_NUMERIC_DEFAULTS.localStatsIntervalMinutes);
   const [initialTxTargetMaxAgeHoursWhenUnlimited, setInitialTxTargetMaxAgeHoursWhenUnlimited] = useState<number>(TX_TARGET_MAX_AGE_HOURS_WHEN_UNLIMITED_DEFAULT);
@@ -755,12 +777,34 @@ const SettingsTab: React.FC<SettingsTabProps> = ({
           const enabled = settings.packet_log_enabled === '1';
           const maxCount = parseInt(settings.packet_log_max_count || '1000', 10);
           const maxAgeHours = parseInt(settings.packet_log_max_age_hours || '24', 10);
+          const debugMode = settings.packet_log_debug_mode === '1';
+          const debugLogMaxCount = parseInt(settings.radio_debug_log_max_count || '5000', 10);
+          const debugLogMaxAgeHours = parseInt(settings.radio_debug_log_max_age_hours || '24', 10);
+          const debugCaptureLogRecords = settings.radio_debug_log_capture_log_records !== '0';
+          const debugCaptureConfigFrames = settings.radio_debug_log_capture_config_frames !== '0';
+          const debugDecryptPackets = settings.radio_debug_log_decrypt !== '0';
           const hideIncomplete = parseNodeDisplayBoolean('hideIncompleteNodes', settings.hideIncompleteNodes);
 
           updateField('packetLogEnabled', enabled);
           updateField('packetLogMaxCount', maxCount);
           updateField('packetLogMaxAgeHours', maxAgeHours);
-          setInitialPacketMonitorSettings({ enabled, maxCount, maxAgeHours });
+          updateField('packetLogDebugMode', debugMode);
+          updateField('radioDebugLogMaxCount', debugLogMaxCount);
+          updateField('radioDebugLogMaxAgeHours', debugLogMaxAgeHours);
+          updateField('debugCaptureLogRecords', debugCaptureLogRecords);
+          updateField('debugCaptureConfigFrames', debugCaptureConfigFrames);
+          updateField('debugDecryptPackets', debugDecryptPackets);
+          setInitialPacketMonitorSettings({
+            enabled,
+            maxCount,
+            maxAgeHours,
+            debugMode,
+            debugLogMaxCount,
+            debugLogMaxAgeHours,
+            debugCaptureLogRecords,
+            debugCaptureConfigFrames,
+            debugDecryptPackets,
+          });
 
           // Load hide incomplete nodes setting
           updateField('hideIncompleteNodes', hideIncomplete);
@@ -1112,6 +1156,12 @@ const SettingsTab: React.FC<SettingsTabProps> = ({
       packetLogEnabled: initialPacketMonitorSettings.enabled,
       packetLogMaxCount: initialPacketMonitorSettings.maxCount,
       packetLogMaxAgeHours: initialPacketMonitorSettings.maxAgeHours,
+      packetLogDebugMode: initialPacketMonitorSettings.debugMode,
+      radioDebugLogMaxCount: initialPacketMonitorSettings.debugLogMaxCount,
+      radioDebugLogMaxAgeHours: initialPacketMonitorSettings.debugLogMaxAgeHours,
+      debugCaptureLogRecords: initialPacketMonitorSettings.debugCaptureLogRecords,
+      debugCaptureConfigFrames: initialPacketMonitorSettings.debugCaptureConfigFrames,
+      debugDecryptPackets: initialPacketMonitorSettings.debugDecryptPackets,
       homoglyphEnabled: initialHomoglyphEnabled,
       localStatsIntervalMinutes: initialLocalStatsIntervalMinutes,
       txTargetMaxAgeHoursWhenUnlimited: initialTxTargetMaxAgeHoursWhenUnlimited,
@@ -1357,7 +1407,17 @@ const SettingsTab: React.FC<SettingsTabProps> = ({
       referenceLatitude: d.signFlipReferenceLatitude,
       referenceLongitude: d.signFlipReferenceLongitude,
     });
-    setInitialPacketMonitorSettings({ enabled: d.packetLogEnabled, maxCount: d.packetLogMaxCount, maxAgeHours: d.packetLogMaxAgeHours });
+    setInitialPacketMonitorSettings({
+      enabled: d.packetLogEnabled,
+      maxCount: d.packetLogMaxCount,
+      maxAgeHours: d.packetLogMaxAgeHours,
+      debugMode: d.packetLogDebugMode,
+      debugLogMaxCount: d.radioDebugLogMaxCount,
+      debugLogMaxAgeHours: d.radioDebugLogMaxAgeHours,
+      debugCaptureLogRecords: d.debugCaptureLogRecords,
+      debugCaptureConfigFrames: d.debugCaptureConfigFrames,
+      debugDecryptPackets: d.debugDecryptPackets,
+    });
     setInitialHomoglyphEnabled(d.homoglyphEnabled);
     setInitialLocalStatsIntervalMinutes(d.localStatsIntervalMinutes);
     setInitialTxTargetMaxAgeHoursWhenUnlimited(d.txTargetMaxAgeHoursWhenUnlimited);
@@ -1444,6 +1504,12 @@ const SettingsTab: React.FC<SettingsTabProps> = ({
         packet_log_enabled: draft.packetLogEnabled ? '1' : '0',
         packet_log_max_count: draft.packetLogMaxCount.toString(),
         packet_log_max_age_hours: draft.packetLogMaxAgeHours.toString(),
+        packet_log_debug_mode: draft.packetLogDebugMode ? '1' : '0',
+        radio_debug_log_max_count: draft.radioDebugLogMaxCount.toString(),
+        radio_debug_log_max_age_hours: draft.radioDebugLogMaxAgeHours.toString(),
+        radio_debug_log_capture_log_records: draft.debugCaptureLogRecords ? '1' : '0',
+        radio_debug_log_capture_config_frames: draft.debugCaptureConfigFrames ? '1' : '0',
+        radio_debug_log_decrypt: draft.debugDecryptPackets ? '1' : '0',
         solarMonitoringEnabled: draft.solarMonitoringEnabled ? '1' : '0',
         solarMonitoringLatitude: draft.solarMonitoringLatitude.toString(),
         solarMonitoringLongitude: draft.solarMonitoringLongitude.toString(),
@@ -1764,6 +1830,12 @@ const SettingsTab: React.FC<SettingsTabProps> = ({
       updateField('packetLogEnabled', false);
       updateField('packetLogMaxCount', 1000);
       updateField('packetLogMaxAgeHours', 24);
+      updateField('packetLogDebugMode', false);
+      updateField('radioDebugLogMaxCount', 5000);
+      updateField('radioDebugLogMaxAgeHours', 24);
+      updateField('debugCaptureLogRecords', true);
+      updateField('debugCaptureConfigFrames', true);
+      updateField('debugDecryptPackets', true);
       updateField('solarMonitoringEnabled', false);
       updateField('solarMonitoringLatitude', 0);
       updateField('solarMonitoringLongitude', 0);
@@ -1805,7 +1877,17 @@ const SettingsTab: React.FC<SettingsTabProps> = ({
       setMeshcoreChannelRetryEnabled(false);
 
       // Update initial packet monitor settings
-      setInitialPacketMonitorSettings({ enabled: false, maxCount: 1000, maxAgeHours: 24 });
+      setInitialPacketMonitorSettings({
+        enabled: false,
+        maxCount: 1000,
+        maxAgeHours: 24,
+        debugMode: false,
+        debugLogMaxCount: 5000,
+        debugLogMaxAgeHours: 24,
+        debugCaptureLogRecords: true,
+        debugCaptureConfigFrames: true,
+        debugDecryptPackets: true,
+      });
       setInitialCoverageRetentionDays(COVERAGE_RETENTION_DEFAULT_DAYS);
       setInitialDirectRfRetentionDays(DIRECT_RF_RETENTION_DEFAULT_DAYS);
 
@@ -3051,8 +3133,20 @@ const SettingsTab: React.FC<SettingsTabProps> = ({
               enabled={draft.packetLogEnabled}
               maxCount={draft.packetLogMaxCount}
               maxAgeHours={draft.packetLogMaxAgeHours}
+              debugMode={draft.packetLogDebugMode}
+              debugLogMaxCount={draft.radioDebugLogMaxCount}
+              debugLogMaxAgeHours={draft.radioDebugLogMaxAgeHours}
+              debugCaptureLogRecords={draft.debugCaptureLogRecords}
+              debugCaptureConfigFrames={draft.debugCaptureConfigFrames}
+              debugDecryptPackets={draft.debugDecryptPackets}
               onMaxCountChange={(count) => updateField('packetLogMaxCount', count)}
               onMaxAgeHoursChange={(hours) => updateField('packetLogMaxAgeHours', hours)}
+              onDebugModeChange={(enabled) => updateField('packetLogDebugMode', enabled)}
+              onDebugLogMaxCountChange={(count) => updateField('radioDebugLogMaxCount', count)}
+              onDebugLogMaxAgeHoursChange={(hours) => updateField('radioDebugLogMaxAgeHours', hours)}
+              onDebugCaptureLogRecordsChange={(enabled) => updateField('debugCaptureLogRecords', enabled)}
+              onDebugCaptureConfigFramesChange={(enabled) => updateField('debugCaptureConfigFrames', enabled)}
+              onDebugDecryptPacketsChange={(enabled) => updateField('debugDecryptPackets', enabled)}
             />
           </div>
         </div>}

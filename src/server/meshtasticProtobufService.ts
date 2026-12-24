@@ -26,6 +26,44 @@ function encodeWantConfigFallback(nonce: number): Uint8Array {
   return new Uint8Array(bytes);
 }
 
+interface ExtendedFromRadio extends FromRadio {
+  clientNotification?: {
+    level?: number;
+    message?: string;
+    replyId?: number;
+    time?: number;
+    keyVerificationNumberInform?: unknown;
+    keyVerificationNumberRequest?: unknown;
+    keyVerificationFinal?: unknown;
+  };
+  mqttClientProxyMessage?: {
+    topic?: string;
+    data?: Uint8Array | ArrayLike<number>;
+    text?: string;
+    retained?: boolean;
+  };
+  logRecord?: {
+    message?: string;
+    time?: number;
+    source?: string;
+    level?: number;
+  };
+  queueStatus?: {
+    res?: number;
+    free?: number;
+    maxlen?: number;
+    meshPacketId?: number;
+  };
+  rebooted?: boolean;
+  fileInfo?: Record<string, unknown>;
+  xmodemPacket?: Record<string, unknown>;
+  deviceuiConfig?: Record<string, unknown>;
+  lockdownStatus?: Record<string, unknown>;
+  regionPresets?: Record<string, unknown>;
+  displayFrame?: Record<string, unknown>;
+  displayPalette?: Record<string, unknown>;
+}
+
 export class MeshtasticProtobufService {
   private static instance: MeshtasticProtobufService;
   private isInitialized = false;
@@ -741,6 +779,7 @@ export class MeshtasticProtobufService {
   parseIncomingData(data: Uint8Array): {
     type: string;
     data: any;
+    fromRadioId?: number;
   } | null {
     logger.debug('🔍 Parsing incoming data with Meshtastic protobuf service');
 
@@ -755,7 +794,7 @@ export class MeshtasticProtobufService {
     try {
       // Try to decode as FromRadio message first
       const FromRadio = root.lookupType('meshtastic.FromRadio');
-      const fromRadio = FromRadio.decode(data) as FromRadio;
+      const fromRadio = FromRadio.decode(data) as ExtendedFromRadio;
 
       logger.debug('📦 Decoded FromRadio message:', {
         id: fromRadio.id,
@@ -767,17 +806,17 @@ export class MeshtasticProtobufService {
         hasMetadata: !!fromRadio.metadata,
         hasModuleConfig: !!fromRadio.moduleConfig,
         configCompleteId: fromRadio.configCompleteId,
-        hasClientNotification: !!(fromRadio as any).clientNotification,
-        hasLogRecord: !!(fromRadio as any).logRecord,
-        hasQueueStatus: !!(fromRadio as any).queueStatus,
-        hasFileInfo: !!(fromRadio as any).fileInfo
+        hasClientNotification: !!fromRadio.clientNotification,
+        hasLogRecord: !!fromRadio.logRecord,
+        hasQueueStatus: !!fromRadio.queueStatus,
+        hasFileInfo: !!fromRadio.fileInfo
       });
 
       // Debug: dump all keys of fromRadio for genuinely unknown messages. Exclude
       // clientNotification (handled below) so it doesn't trigger the JSON.stringify.
       if (!fromRadio.packet && !fromRadio.myInfo && !fromRadio.nodeInfo && !fromRadio.config &&
           !fromRadio.channel && !fromRadio.metadata && !fromRadio.moduleConfig && !fromRadio.configCompleteId &&
-          !(fromRadio as any).clientNotification) {
+          !fromRadio.clientNotification) {
         logger.debug('🔍 DEBUG: All FromRadio keys:', Object.keys(fromRadio));
         logger.debug('🔍 DEBUG: Full FromRadio object:', safeJson(fromRadio, 2));
       }
@@ -787,7 +826,7 @@ export class MeshtasticProtobufService {
           try {
             const Data = root.lookupType('meshtastic.Data');
             const decodedData = Data.decode(fromRadio.packet.decoded);
-            (fromRadio.packet as any).decoded = decodedData;
+            (fromRadio.packet as { decoded?: unknown }).decoded = decodedData;
             logger.debug('✅ Manually decoded Data message in parseIncomingData');
           } catch (e) {
             logger.error('❌ Failed to manually decode Data in parseIncomingData:', e);
@@ -796,47 +835,56 @@ export class MeshtasticProtobufService {
 
         return {
           type: 'meshPacket',
-          data: fromRadio.packet
+          data: fromRadio.packet,
+          fromRadioId: fromRadio.id
         };
       } else if (fromRadio.myInfo) {
         return {
           type: 'myInfo',
-          data: fromRadio.myInfo
+          data: fromRadio.myInfo,
+          fromRadioId: fromRadio.id
         };
       } else if (fromRadio.nodeInfo) {
         return {
           type: 'nodeInfo',
-          data: fromRadio.nodeInfo
+          data: fromRadio.nodeInfo,
+          fromRadioId: fromRadio.id
         };
       } else if (fromRadio.metadata) {
         return {
           type: 'metadata',
-          data: fromRadio.metadata
+          data: fromRadio.metadata,
+          fromRadioId: fromRadio.id
         };
       } else if (fromRadio.config) {
         return {
           type: 'config',
-          data: fromRadio.config
+          data: fromRadio.config,
+          fromRadioId: fromRadio.id
         };
       } else if (fromRadio.channel) {
         return {
           type: 'channel',
-          data: fromRadio.channel
+          data: fromRadio.channel,
+          fromRadioId: fromRadio.id
         };
       } else if (fromRadio.moduleConfig) {
         return {
           type: 'moduleConfig',
-          data: fromRadio.moduleConfig
+          data: fromRadio.moduleConfig,
+          fromRadioId: fromRadio.id
         };
       } else if (fromRadio.configCompleteId) {
         return {
           type: 'configComplete',
-          data: { configCompleteId: fromRadio.configCompleteId }
+          data: { configCompleteId: fromRadio.configCompleteId },
+          fromRadioId: fromRadio.id
         };
-      } else if ((fromRadio as any).mqttClientProxyMessage) {
-        const m = (fromRadio as any).mqttClientProxyMessage;
+      } else if (fromRadio.mqttClientProxyMessage) {
+        const m = fromRadio.mqttClientProxyMessage;
         return {
           type: 'mqttClientProxyMessage',
+          fromRadioId: fromRadio.id,
           data: {
             topic: typeof m.topic === 'string' ? m.topic : '',
             data: m.data instanceof Uint8Array ? m.data : (m.data ? new Uint8Array(m.data) : new Uint8Array()),
@@ -844,14 +892,15 @@ export class MeshtasticProtobufService {
             retained: !!m.retained,
           },
         };
-      } else if ((fromRadio as any).clientNotification) {
+      } else if (fromRadio.clientNotification) {
         // FromRadio.ClientNotification (field 16): a message from the connected
         // node about its own operation (duty-cycle limits, config errors,
         // duplicate-key warnings, and — on firmware 2.8 — favorite/ignore cap
         // refusals). Surfaced to the UI by the manager. See clientNotificationPolicy.
-        const cn = (fromRadio as any).clientNotification;
+        const cn = fromRadio.clientNotification;
         return {
           type: 'clientNotification',
+          fromRadioId: fromRadio.id,
           data: {
             level: typeof cn.level === 'number' ? cn.level : 0,
             message: typeof cn.message === 'string' ? cn.message : '',
@@ -866,9 +915,82 @@ export class MeshtasticProtobufService {
             ),
           },
         };
+      } else if (fromRadio.logRecord) {
+        const lr = fromRadio.logRecord;
+        return {
+          type: 'logRecord',
+          fromRadioId: fromRadio.id,
+          data: {
+            message: typeof lr.message === 'string' ? lr.message : '',
+            time: typeof lr.time === 'number' ? lr.time : undefined,
+            source: typeof lr.source === 'string' && lr.source.length > 0 ? lr.source : undefined,
+            level: typeof lr.level === 'number' && lr.level > 0 ? lr.level : undefined,
+          },
+        };
+      } else if (fromRadio.queueStatus) {
+        const qs = fromRadio.queueStatus;
+        return {
+          type: 'queueStatus',
+          fromRadioId: fromRadio.id,
+          data: {
+            res: qs.res ?? 0,
+            free: qs.free ?? 0,
+            maxlen: qs.maxlen ?? 0,
+            meshPacketId: qs.meshPacketId ?? 0,
+          },
+        };
+      } else if (fromRadio.rebooted) {
+        return {
+          type: 'rebooted',
+          fromRadioId: fromRadio.id,
+          data: { rebooted: true },
+        };
+      } else if (fromRadio.fileInfo) {
+        return {
+          type: 'fileInfo',
+          fromRadioId: fromRadio.id,
+          data: fromRadio.fileInfo,
+        };
+      } else if (fromRadio.xmodemPacket) {
+        return {
+          type: 'xmodemPacket',
+          fromRadioId: fromRadio.id,
+          data: fromRadio.xmodemPacket,
+        };
+      } else if (fromRadio.deviceuiConfig) {
+        return {
+          type: 'deviceuiConfig',
+          fromRadioId: fromRadio.id,
+          data: fromRadio.deviceuiConfig,
+        };
+      } else if (fromRadio.lockdownStatus) {
+        return {
+          type: 'lockdownStatus',
+          fromRadioId: fromRadio.id,
+          data: fromRadio.lockdownStatus,
+        };
+      } else if (fromRadio.regionPresets) {
+        return {
+          type: 'regionPresets',
+          fromRadioId: fromRadio.id,
+          data: fromRadio.regionPresets,
+        };
+      } else if (fromRadio.displayFrame) {
+        return {
+          type: 'displayFrame',
+          fromRadioId: fromRadio.id,
+          data: fromRadio.displayFrame,
+        };
+      } else if (fromRadio.displayPalette) {
+        return {
+          type: 'displayPalette',
+          fromRadioId: fromRadio.id,
+          data: fromRadio.displayPalette,
+        };
       } else {
         return {
           type: 'fromRadio',
+          fromRadioId: fromRadio.id,
           data: fromRadio
         };
       }
@@ -915,7 +1037,54 @@ export class MeshtasticProtobufService {
     try {
       switch (portnum) {
         case PortNum.TEXT_MESSAGE_APP:
+        case PortNum.DETECTION_SENSOR_APP:
+        case PortNum.ALERT_APP:
+        case PortNum.REPLY_APP:
+        case PortNum.RANGE_TEST_APP:
           return new TextDecoder('utf-8').decode(payload);
+
+        case PortNum.REMOTE_HARDWARE_APP: {
+          const HardwareMessage = root.lookupType('meshtastic.HardwareMessage');
+          return HardwareMessage.decode(payload);
+        }
+
+        case PortNum.ADMIN_APP: {
+          const AdminMessage = root.lookupType('meshtastic.AdminMessage');
+          return AdminMessage.decode(payload);
+        }
+
+        case PortNum.KEY_VERIFICATION_APP: {
+          const KeyVerification = root.lookupType('meshtastic.KeyVerification');
+          return KeyVerification.decode(payload);
+        }
+
+        case PortNum.TEXT_MESSAGE_COMPRESSED_APP: {
+          return {
+            compressed: true,
+            byteLength: payload.length,
+            rawHex: Buffer.from(payload).toString('hex'),
+          };
+        }
+
+        case PortNum.SERIAL_APP: {
+          const decodedText = new TextDecoder('utf-8', { fatal: false }).decode(payload);
+          const isMostlyPrintable = decodedText.length > 0 && !/[\x00-\x08\x0e-\x1f]/.test(decodedText);
+          return {
+            ...(isMostlyPrintable ? { text: decodedText } : {}),
+            byteLength: payload.length,
+            rawHex: Buffer.from(payload).toString('hex'),
+          };
+        }
+
+        case PortNum.MAP_REPORT_APP: {
+          const MapReport = root.lookupType('meshtastic.MapReport');
+          return MapReport.decode(payload);
+        }
+
+        case PortNum.POWERSTRESS_APP: {
+          const PowerStressMessage = root.lookupType('meshtastic.PowerStressMessage');
+          return PowerStressMessage.decode(payload);
+        }
 
         case PortNum.POSITION_APP:
           const Position = root.lookupType('meshtastic.Position');

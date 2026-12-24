@@ -32,6 +32,8 @@ export { ConversationReadStateRepository, emptyReadStateMap, isConversationKind,
 export type { ConversationReadStateMap } from './conversationReadState.js';
 export { PacketLogRepository, HOP_ARRIVAL_MAX_ROWS, BROADCAST_TELEMETRY_TIMESTAMPS_MAX_ROWS } from './packetLog.js';
 export type { PacketLogFilterOptions, PacketHopArrivalRow, BroadcastTelemetryTimestampRow } from './packetLog.js';
+export { RadioDebugLogRepository } from './radioDebugLog.js';
+export type { RadioDebugLogFilterOptions } from './radioDebugLog.js';
 export { KeyRepairRepository } from './keyRepair.js';
 export { AutoTracerouteRepository } from './autoTraceroute.js';
 export type { AutoTracerouteNode } from './autoTraceroute.js';
