@@ -6,7 +6,7 @@
  */
 import databaseService from '../../services/database.js';
 import type { DbRadioDebugLog } from '../../db/types.js';
-import type { RadioDebugLogFilterOptions } from '../../db/repositories/radioDebugLog.js';
+import type { RadioDebugLogFilterOptions, RadioDebugSummaryCounts } from '../../db/repositories/radioDebugLog.js';
 import { logger } from '../../utils/logger.js';
 
 export const DEFAULT_RADIO_DEBUG_LOG_MAX_COUNT = 5000;
@@ -91,6 +91,23 @@ class RadioDebugLogService {
 
   async getLogCountAsync(options?: RadioDebugLogFilterOptions): Promise<number> {
     return databaseService.getRadioDebugLogCountAsync(options);
+  }
+
+  async getSummaryCountsAsync(sourceId?: string): Promise<RadioDebugSummaryCounts> {
+    if (typeof databaseService.getRadioDebugSummaryCountsAsync === 'function') {
+      return databaseService.getRadioDebugSummaryCountsAsync(sourceId);
+    }
+    return {
+      total: 0,
+      air_rx: 0,
+      air_tx: 0,
+      mqtt: 0,
+      replay: 0,
+      local: 0,
+      server_decrypted: 0,
+      encrypted: 0,
+      issues: 0,
+    };
   }
 
   async getDistinctFrameTypesAsync(sourceId?: string): Promise<string[]> {

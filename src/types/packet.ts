@@ -102,6 +102,34 @@ export interface PacketFilters {
   sort?: 'asc' | 'desc';
 }
 
+export type DebugAirKind = 'air_rx' | 'air_tx' | 'mqtt' | 'replay' | 'local';
+export type DebugAirKindFilter = DebugAirKind | 'airwaves' | 'issues';
+export type DebugSortField =
+  | 'timestamp'
+  | 'air_kind'
+  | 'level'
+  | 'frame_type'
+  | 'direction'
+  | 'from_node'
+  | 'portnum'
+  | 'decrypt_status'
+  | 'rx_snr'
+  | 'rx_rssi'
+  | 'hops_used'
+  | 'packet_id';
+
+export interface RadioDebugSummaryCounts {
+  total: number;
+  air_rx: number;
+  air_tx: number;
+  mqtt: number;
+  replay: number;
+  local: number;
+  server_decrypted: number;
+  encrypted: number;
+  issues: number;
+}
+
 export interface RadioDebugLog {
   id: number;
   sourceId?: string | null;
@@ -117,6 +145,13 @@ export interface RadioDebugLog {
   from_node?: number | null;
   to_node?: number | null;
   decrypt_status?: string | null;
+  air_kind?: DebugAirKind | string | null;
+  packet_id?: number | null;
+  request_id?: number | null;
+  rx_snr?: number | null;
+  rx_rssi?: number | null;
+  hops_used?: number | null;
+  debug_reason?: string | null;
   summary: string;
   details_json?: string | null;
   raw_hex?: string | null;
@@ -130,15 +165,19 @@ export interface RadioDebugLogFilters {
   sourceId?: string;
   frame_type?: string;
   frame_category?: DebugFrameCategory;
+  air_kind?: DebugAirKindFilter;
   direction?: 'rx' | 'tx';
   min_level?: number;
   log_source?: string;
   portnum?: number;
   node?: number;
   decrypt_status?: DebugDecryptStatusFilter;
+  debug_reason?: string;
+  correlate_id?: number;
   since?: number;
   until?: number;
   sort?: 'asc' | 'desc';
+  sort_by?: DebugSortField;
   search?: string;
 }
 
@@ -151,6 +190,7 @@ export interface RadioDebugLogResponse {
   maxAgeHours: number;
   enabled: boolean;
   frameTypes: string[];
+  counts?: RadioDebugSummaryCounts;
   nodeDebugLogApiEnabled: boolean | null;
 }
 

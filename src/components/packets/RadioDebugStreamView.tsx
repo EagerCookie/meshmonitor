@@ -1,12 +1,14 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { ArrowDown, ArrowUp, Copy, Check } from 'lucide-react';
+import { ArrowDown, ArrowUp, X } from 'lucide-react';
 import type {
+  DebugAirKindFilter,
   DebugDecryptStatusFilter,
   DebugFrameCategory,
+  DebugSortField,
   RadioDebugLog,
   RadioDebugLogFilters,
+  RadioDebugSummaryCounts,
 } from '../../types/packet';
 import { getDebugLogs } from '../../services/packetApi';
 import {
@@ -14,8 +16,14 @@ import {
   formatPacketDateColumn,
   PORTNUM_NAMES,
 } from '../../utils/packetFormat';
+import {
+  explainDebugPacket,
+  explainDebugReason,
+  getAirKindLabel,
+} from '../../utils/packetExplainer';
 import { useSettings } from '../../contexts/SettingsContext';
 import SearchableSelect, { type SearchableSelectOption } from '../common/SearchableSelect';
+import { DebugPacketInspector } from './DebugPacketInspector';
 import styles from './RadioDebugStreamView.module.css';
 
 interface NodeLike {
@@ -42,7 +50,13 @@ interface RadioDebugStreamViewProps {
 
 type DebugTimePreset = 'all' | '1h' | '6h' | '24h' | '7d' | 'custom';
 
+const PAGE_SIZE = 200;
 const POLL_MS = 3000;
+const STORAGE_KEY_AIR = 'packetMonitor.debug.airKind';
+const STORAGE_KEY_SORT_BY = 'packetMonitor.debug.sortBy';
+const STORAGE_KEY_SORT_DIR = 'packetMonitor.debug.sortDir';
+
+const VALID_AIR_FILTERS = new Set<string>(['airwaves', 'air_rx', 'air_tx', 'mqtt', 'issues', 'replay', 'local']);
 
 const PORTNUM_OPTIONS = Object.entries(PORTNUM_NAMES)
   .map(([num, name]) => ({ value: Number(num), label: name }))
@@ -57,6 +71,21 @@ function getLevelClass(level: number | null | undefined): string {
   return styles.levelDebug;
 }
 
+function getAirBadgeClass(airKind: string | null | undefined): string {
+  switch (airKind) {
+    case 'air_rx':
+      return styles.airRxBadge;
+    case 'air_tx':
+      return styles.airTxBadge;
+    case 'mqtt':
+      return styles.airMqttBadge;
+    case 'replay':
+      return styles.airReplayBadge;
+    default:
+      return styles.airLocalBadge;
+  }
+}
+
 function presetToSince(preset: DebugTimePreset): number | undefined {
   const now = Date.now();
   if (preset === '1h') return now - 60 * 60 * 1000;
@@ -66,25 +95,56 @@ function presetToSince(preset: DebugTimePreset): number | undefined {
   return undefined;
 }
 
-function parseJsonSafe(raw: string | null | undefined): Record<string, unknown> | null {
-  if (!raw) return null;
+function readStoredAirKind(): DebugAirKindFilter | undefined {
   try {
-    const parsed: unknown = JSON.parse(raw);
-    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
+    const raw = localStorage.getItem(STORAGE_KEY_AIR);
+    if (raw === 'all') return undefined;
+    if (raw && VALID_AIR_FILTERS.has(raw)) return raw as DebugAirKindFilter;
   } catch {
-    return null;
+    // ignore storage errors
+  }
+  return 'airwaves';
+}
+
+function readStoredSortBy(): DebugSortField {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_SORT_BY);
+    if (
+      raw === 'timestamp' || raw === 'air_kind' || raw === 'level' || raw === 'frame_type' ||
+      raw === 'direction' || raw === 'from_node' || raw === 'portnum' || raw === 'decrypt_status' ||
+      raw === 'rx_snr' || raw === 'rx_rssi' || raw === 'hops_used' || raw === 'packet_id'
+    ) {
+      return raw;
+    }
+  } catch {
+    // ignore
+  }
+  return 'timestamp';
+}
+
+function readStoredSortDir(): 'asc' | 'desc' {
+  try {
+    return localStorage.getItem(STORAGE_KEY_SORT_DIR) === 'asc' ? 'asc' : 'desc';
+  } catch {
+    return 'desc';
   }
 }
 
-function formatEndpoint(val: unknown): string | null {
-  if (!val || typeof val !== 'object') return null;
-  const obj = val as Record<string, unknown>;
-  const id = typeof obj.id === 'string' ? obj.id : '';
-  const name = typeof obj.name === 'string' ? obj.name : '';
-  if (name && id && name !== id) return `${name} (${id})`;
-  return name || id || null;
+function shortReasonTag(reason: string): string {
+  switch (reason) {
+    case 'nodedb_replay':
+      return 'REPLAY';
+    case 'phantom_internal':
+      return 'INTERNAL';
+    case 'local_admin_routing':
+      return 'LOCAL';
+    case 'duplicate':
+      return 'DUP';
+    case 'virtual_node_local_tx':
+      return 'VN-LOCAL';
+    default:
+      return reason.toUpperCase();
+  }
 }
 
 export const RadioDebugStreamView: React.FC<RadioDebugStreamViewProps> = ({
@@ -103,19 +163,35 @@ export const RadioDebugStreamView: React.FC<RadioDebugStreamViewProps> = ({
   const { timeFormat, dateFormat } = useSettings();
 
   const [logs, setLogs] = useState<RadioDebugLog[]>([]);
+  const [total, setTotal] = useState<number>(0);
+  const [counts, setCounts] = useState<RadioDebugSummaryCounts | null>(null);
   const [frameTypes, setFrameTypes] = useState<string[]>([]);
   const [nodeDebugLogApiEnabled, setNodeDebugLogApiEnabled] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [forbidden, setForbidden] = useState(false);
   const [selectedLog, setSelectedLog] = useState<RadioDebugLog | null>(null);
-  const [copiedJson, setCopiedJson] = useState(false);
   const [enabling, setEnabling] = useState(false);
 
-  const [filters, setFilters] = useState<RadioDebugLogFilters>({ sort: 'desc' });
+  const [filters, setFilters] = useState<RadioDebugLogFilters>(() => ({
+    air_kind: readStoredAirKind(),
+    sort_by: readStoredSortBy(),
+    sort: readStoredSortDir(),
+  }));
   const [timePreset, setTimePreset] = useState<DebugTimePreset>('all');
   const [customFrom, setCustomFrom] = useState<string>('');
   const [customTo, setCustomTo] = useState<string>('');
   const [presetSince, setPresetSince] = useState<number | undefined>(undefined);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_AIR, filters.air_kind ?? 'all');
+      localStorage.setItem(STORAGE_KEY_SORT_BY, filters.sort_by ?? 'timestamp');
+      localStorage.setItem(STORAGE_KEY_SORT_DIR, filters.sort ?? 'desc');
+    } catch {
+      // ignore
+    }
+  }, [filters.air_kind, filters.sort_by, filters.sort]);
 
   const handleTimePresetChange = (next: DebugTimePreset) => {
     setTimePreset(next);
@@ -165,15 +241,19 @@ export const RadioDebugStreamView: React.FC<RadioDebugStreamViewProps> = ({
   }, [onTotalChange]);
 
   const hasLoadedRef = useRef(false);
+  const loadedLimitRef = useRef(PAGE_SIZE);
 
   useEffect(() => {
     currentFiltersRef.current = effectiveFilters;
   }, [effectiveFilters, currentFiltersRef]);
 
-  const fetchLogs = useCallback(async () => {
+  const fetchLogs = useCallback(async (limitOverride?: number) => {
     try {
-      const res = await getDebugLogs(0, 300, effectiveFilters);
+      const limit = limitOverride ?? loadedLimitRef.current;
+      const res = await getDebugLogs(0, limit, effectiveFilters);
       setLogs(res.logs);
+      setTotal(res.total);
+      if (res.counts) setCounts(res.counts);
       setFrameTypes(res.frameTypes || []);
       setNodeDebugLogApiEnabled(res.nodeDebugLogApiEnabled);
       setForbidden(false);
@@ -190,19 +270,37 @@ export const RadioDebugStreamView: React.FC<RadioDebugStreamViewProps> = ({
   }, [effectiveFilters]);
 
   useEffect(() => {
+    loadedLimitRef.current = PAGE_SIZE;
     if (!hasLoadedRef.current) {
       setLoading(true);
     }
-    void fetchLogs();
+    void fetchLogs(PAGE_SIZE);
   }, [fetchLogs, refreshToken]);
 
+  const sortBy = filters.sort_by ?? 'timestamp';
+  const sortDir = filters.sort ?? 'desc';
+  // Pause automatic poll reshuffling while user is inspecting a packet or sorting by custom metric
+  const shouldPoll = autoScroll && !selectedLog && sortBy === 'timestamp' && sortDir === 'desc';
+
   useEffect(() => {
-    if (!autoScroll) return;
+    if (!shouldPoll) return;
     const id = setInterval(() => {
       void fetchLogs();
     }, POLL_MS);
     return () => clearInterval(id);
-  }, [autoScroll, fetchLogs]);
+  }, [shouldPoll, fetchLogs]);
+
+  const handleLoadMore = async () => {
+    if (loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const nextLimit = loadedLimitRef.current + PAGE_SIZE;
+      loadedLimitRef.current = nextLimit;
+      await fetchLogs(nextLimit);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   const handleEnable = async () => {
     setEnabling(true);
@@ -214,16 +312,34 @@ export const RadioDebugStreamView: React.FC<RadioDebugStreamViewProps> = ({
     }
   };
 
-  const toggleDateSort = () => {
-    setFilters((f) => ({ ...f, sort: f.sort === 'asc' ? 'desc' : 'asc' }));
+  const handleColumnSort = (field: DebugSortField) => {
+    setFilters((f) => {
+      const currentField = f.sort_by ?? 'timestamp';
+      const currentDir = f.sort ?? 'desc';
+      if (currentField === field) {
+        return { ...f, sort: currentDir === 'asc' ? 'desc' : 'asc' };
+      }
+      const defaultDir: 'asc' | 'desc' =
+        field === 'rx_rssi' || field === 'rx_snr' || field === 'level' || field === 'timestamp' ? 'desc' : 'asc';
+      return { ...f, sort_by: field, sort: defaultDir };
+    });
   };
 
   const resetFilters = () => {
-    setFilters((f) => ({ sort: f.sort ?? 'desc' }));
+    setFilters((f) => ({
+      air_kind: undefined,
+      sort_by: f.sort_by ?? 'timestamp',
+      sort: f.sort ?? 'desc',
+    }));
     setTimePreset('all');
     setPresetSince(undefined);
     setCustomFrom('');
     setCustomTo('');
+  };
+
+  const renderSortIcon = (field: DebugSortField) => {
+    if (sortBy !== field) return null;
+    return sortDir === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />;
   };
 
   const renderStatusOrLevel = (row: RadioDebugLog) => {
@@ -258,20 +374,6 @@ export const RadioDebugStreamView: React.FC<RadioDebugStreamViewProps> = ({
     return '-';
   };
 
-  const selectedParsed = useMemo(() => parseJsonSafe(selectedLog?.details_json), [selectedLog]);
-
-  const handleCopyJson = async () => {
-    if (!selectedLog?.details_json) return;
-    try {
-      const text = selectedParsed ? JSON.stringify(selectedParsed, null, 2) : selectedLog.details_json;
-      await navigator.clipboard.writeText(text);
-      setCopiedJson(true);
-      setTimeout(() => setCopiedJson(false), 1500);
-    } catch {
-      // Clipboard API unavailable
-    }
-  };
-
   if (forbidden) {
     return (
       <div className={styles.empty}>
@@ -283,8 +385,49 @@ export const RadioDebugStreamView: React.FC<RadioDebugStreamViewProps> = ({
     );
   }
 
-  const sortOrder = filters.sort ?? 'desc';
-  const SortIcon = sortOrder === 'asc' ? ArrowUp : ArrowDown;
+  const airwavesTotal = counts ? counts.air_rx + counts.air_tx : null;
+  const triageItems: Array<{ key: DebugAirKindFilter | 'all'; label: string; count: number | null }> = [
+    {
+      key: 'airwaves',
+      label: t('packet_monitor.debug_stream.preset_airwaves', 'Airwaves (RX + TX)'),
+      count: airwavesTotal,
+    },
+    {
+      key: 'air_rx',
+      label: t('packet_monitor.debug_stream.preset_air_rx', 'Incoming RF'),
+      count: counts ? counts.air_rx : null,
+    },
+    {
+      key: 'air_tx',
+      label: t('packet_monitor.debug_stream.preset_air_tx', 'Outgoing RF'),
+      count: counts ? counts.air_tx : null,
+    },
+    {
+      key: 'mqtt',
+      label: 'MQTT',
+      count: counts ? counts.mqtt : null,
+    },
+    {
+      key: 'issues',
+      label: t('packet_monitor.debug_stream.preset_issues', 'Issues / Encrypted'),
+      count: counts ? counts.issues : null,
+    },
+    {
+      key: 'replay',
+      label: t('packet_monitor.debug_stream.preset_replays', 'NodeDB Replays'),
+      count: counts ? counts.replay : null,
+    },
+    {
+      key: 'local',
+      label: t('packet_monitor.debug_stream.preset_local', 'Local / Sync'),
+      count: counts ? counts.local : null,
+    },
+    {
+      key: 'all',
+      label: t('packet_monitor.debug_stream.preset_all', 'All Stream'),
+      count: counts ? counts.total : null,
+    },
+  ];
 
   return (
     <div className={styles.container}>
@@ -321,6 +464,45 @@ export const RadioDebugStreamView: React.FC<RadioDebugStreamViewProps> = ({
           </span>
         </div>
       )}
+
+      <div className={styles.triageBar}>
+        {triageItems.map((item) => {
+          const isActive = (filters.air_kind ?? 'all') === item.key;
+          return (
+            <button
+              key={item.key}
+              type="button"
+              className={`${styles.triageChip} ${isActive ? styles.triageChipActive : ''}`}
+              onClick={() =>
+                setFilters((f) => ({
+                  ...f,
+                  air_kind: item.key === 'all' ? undefined : item.key,
+                }))
+              }
+            >
+              <span>{item.label}</span>
+              {item.count != null && <span className={styles.triageCount}>({item.count})</span>}
+            </button>
+          );
+        })}
+
+        {filters.correlate_id !== undefined && (
+          <button
+            type="button"
+            className={styles.correlateChip}
+            onClick={() => setFilters((f) => ({ ...f, correlate_id: undefined }))}
+            title={t('packet_monitor.inspector.clear_trace', 'Clear packet chain trace')}
+          >
+            <span>
+              {t('packet_monitor.inspector.tracing_id', {
+                id: `0x${(filters.correlate_id >>> 0).toString(16)}`,
+                defaultValue: 'Chain: {{id}}',
+              })}
+            </span>
+            <X size={12} />
+          </button>
+        )}
+      </div>
 
       {showFilters && (
         <div className={styles.filters}>
@@ -367,12 +549,29 @@ export const RadioDebugStreamView: React.FC<RadioDebugStreamViewProps> = ({
 
           <select
             className={styles.filterSelect}
-            value={sortOrder}
-            onChange={(e) => setFilters((f) => ({ ...f, sort: e.target.value === 'asc' ? 'asc' : 'desc' }))}
-            title={t('packet_monitor.sort_label', 'Sort by date')}
+            value={sortBy}
+            onChange={(e) => setFilters((f) => ({ ...f, sort_by: e.target.value as DebugSortField }))}
+            title={t('packet_monitor.debug_stream.sort_by_label', 'Sort field')}
           >
-            <option value="desc">{t('packet_monitor.sort_newest', 'Newest first')}</option>
-            <option value="asc">{t('packet_monitor.sort_oldest', 'Oldest first')}</option>
+            <option value="timestamp">{t('packet_monitor.debug_stream.sort_field_time', 'Sort: Date / Time')}</option>
+            <option value="air_kind">{t('packet_monitor.debug_stream.sort_field_air', 'Sort: Air / Origin')}</option>
+            <option value="level">{t('packet_monitor.debug_stream.sort_field_level', 'Sort: Severity Level')}</option>
+            <option value="portnum">{t('packet_monitor.debug_stream.sort_field_port', 'Sort: Packet Type')}</option>
+            <option value="rx_snr">{t('packet_monitor.debug_stream.sort_field_snr', 'Sort: SNR')}</option>
+            <option value="rx_rssi">{t('packet_monitor.debug_stream.sort_field_rssi', 'Sort: RSSI')}</option>
+            <option value="hops_used">{t('packet_monitor.debug_stream.sort_field_hops', 'Sort: Hops')}</option>
+            <option value="from_node">{t('packet_monitor.debug_stream.sort_field_node', 'Sort: Sender Node')}</option>
+            <option value="packet_id">{t('packet_monitor.debug_stream.sort_field_packet_id', 'Sort: Packet ID')}</option>
+          </select>
+
+          <select
+            className={styles.filterSelect}
+            value={sortDir}
+            onChange={(e) => setFilters((f) => ({ ...f, sort: e.target.value === 'asc' ? 'asc' : 'desc' }))}
+            title={t('packet_monitor.sort_label', 'Sort direction')}
+          >
+            <option value="desc">{t('packet_monitor.sort_newest', 'Descending / Newest')}</option>
+            <option value="asc">{t('packet_monitor.sort_oldest', 'Ascending / Oldest')}</option>
           </select>
 
           <select
@@ -498,191 +697,245 @@ export const RadioDebugStreamView: React.FC<RadioDebugStreamViewProps> = ({
         </div>
       )}
 
-      <div className={styles.tableWrap}>
-        {loading ? (
-          <div className={styles.empty}>{t('packet_monitor.loading')}</div>
-        ) : logs.length === 0 ? (
-          <div className={styles.empty}>
-            {t(
-              'packet_monitor.debug_stream.empty',
-              'No debug stream entries logged yet.'
-            )}
-          </div>
-        ) : (
-          <table className={styles.table}>
-            <thead>
-              <tr>
-                <th
-                  style={{ width: '65px' }}
-                  className={styles.sortableTh}
-                  onClick={toggleDateSort}
-                  title={t('packet_monitor.sort_toggle_tooltip', 'Click to toggle newest/oldest sort')}
-                >
-                  <span className={styles.sortHeaderContent}>
-                    {t('packet_monitor.column.date')}
-                    <SortIcon size={12} />
-                  </span>
-                </th>
-                <th
-                  style={{ width: '105px' }}
-                  className={styles.sortableTh}
-                  onClick={toggleDateSort}
-                  title={t('packet_monitor.sort_toggle_tooltip', 'Click to toggle newest/oldest sort')}
-                >
-                  <span className={styles.sortHeaderContent}>
-                    {t('packet_monitor.column.time')}
-                    <SortIcon size={12} />
-                  </span>
-                </th>
-                <th style={{ width: '38px' }}>{t('packet_monitor.column.dir')}</th>
-                <th style={{ width: '115px' }}>{t('packet_monitor.debug_stream.col_frame', 'Frame')}</th>
-                <th style={{ width: '95px' }}>{t('packet_monitor.debug_stream.col_status', 'Status / Lvl')}</th>
-                <th style={{ width: '140px' }}>{t('packet_monitor.debug_stream.col_source_port', 'Thread / Port')}</th>
-                <th>{t('packet_monitor.debug_stream.col_summary', 'Readable Summary')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {logs.map((row) => (
-                <tr key={row.id} className={styles.row} onClick={() => setSelectedLog(row)}>
-                  <td>{formatPacketDateColumn(row.timestamp, dateFormat, t('packet_monitor.today', 'Today'))}</td>
-                  <td>{formatPacketTimestamp(row.timestamp, timeFormat)}</td>
-                  <td className={row.direction === 'tx' ? styles.dirTx : styles.dirRx}>
-                    {row.direction.toUpperCase()}
-                  </td>
-                  <td>
-                    <span className={styles.badge}>{row.frame_type}</span>
-                  </td>
-                  <td>{renderStatusOrLevel(row)}</td>
-                  <td>{row.portnum_name ?? row.log_source ?? '-'}</td>
-                  <td className={styles.summaryCell} title={row.summary}>
-                    {row.summary}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      <div className={styles.splitBody}>
+        <div className={styles.tableWrap}>
+          {loading ? (
+            <div className={styles.empty}>{t('packet_monitor.loading')}</div>
+          ) : logs.length === 0 ? (
+            <div className={styles.empty}>
+              {filters.air_kind === 'airwaves'
+                ? t(
+                    'packet_monitor.debug_stream.empty_airwaves',
+                    'No live RF airwaves entries match the current filter. Switch to "All Stream" above to inspect ConfigSync, NodeDB replays, and firmware LogRecords.'
+                  )
+                : t(
+                    'packet_monitor.debug_stream.empty',
+                    'No debug stream entries logged yet.'
+                  )}
+            </div>
+          ) : (
+            <>
+              <table className={styles.table}>
+                <thead>
+                  <tr>
+                    <th
+                      style={{ width: '62px' }}
+                      className={styles.sortableTh}
+                      onClick={() => handleColumnSort('timestamp')}
+                    >
+                      <span className={styles.sortHeaderContent}>
+                        {t('packet_monitor.column.date')}
+                        {renderSortIcon('timestamp')}
+                      </span>
+                    </th>
+                    <th
+                      style={{ width: '100px' }}
+                      className={styles.sortableTh}
+                      onClick={() => handleColumnSort('timestamp')}
+                    >
+                      <span className={styles.sortHeaderContent}>
+                        {t('packet_monitor.column.time')}
+                        {renderSortIcon('timestamp')}
+                      </span>
+                    </th>
+                    <th
+                      style={{ width: '82px' }}
+                      className={styles.sortableTh}
+                      onClick={() => handleColumnSort('air_kind')}
+                    >
+                      <span className={styles.sortHeaderContent}>
+                        {t('packet_monitor.debug_stream.col_air', 'Air / Link')}
+                        {renderSortIcon('air_kind')}
+                      </span>
+                    </th>
+                    <th
+                      style={{ width: '100px' }}
+                      className={styles.sortableTh}
+                      onClick={() => handleColumnSort('frame_type')}
+                    >
+                      <span className={styles.sortHeaderContent}>
+                        {t('packet_monitor.debug_stream.col_frame', 'Frame')}
+                        {renderSortIcon('frame_type')}
+                      </span>
+                    </th>
+                    <th
+                      style={{ width: '92px' }}
+                      className={styles.sortableTh}
+                      onClick={() => handleColumnSort('level')}
+                    >
+                      <span className={styles.sortHeaderContent}>
+                        {t('packet_monitor.debug_stream.col_status', 'Status / Lvl')}
+                        {renderSortIcon('level')}
+                      </span>
+                    </th>
+                    <th
+                      style={{ width: '140px' }}
+                      className={styles.sortableTh}
+                      onClick={() => handleColumnSort('portnum')}
+                    >
+                      <span className={styles.sortHeaderContent}>
+                        {t('packet_monitor.debug_stream.col_source_port', 'Thread / Port')}
+                        {renderSortIcon('portnum')}
+                      </span>
+                    </th>
+                    <th
+                      style={{ width: '64px' }}
+                      className={styles.sortableTh}
+                      onClick={() => handleColumnSort('rx_snr')}
+                    >
+                      <span className={styles.sortHeaderContent}>
+                        SNR
+                        {renderSortIcon('rx_snr')}
+                      </span>
+                    </th>
+                    <th
+                      style={{ width: '64px' }}
+                      className={styles.sortableTh}
+                      onClick={() => handleColumnSort('rx_rssi')}
+                    >
+                      <span className={styles.sortHeaderContent}>
+                        RSSI
+                        {renderSortIcon('rx_rssi')}
+                      </span>
+                    </th>
+                    <th
+                      style={{ width: '56px' }}
+                      className={styles.sortableTh}
+                      onClick={() => handleColumnSort('hops_used')}
+                    >
+                      <span className={styles.sortHeaderContent}>
+                        {t('packet_monitor.column.hops')}
+                        {renderSortIcon('hops_used')}
+                      </span>
+                    </th>
+                    <th>{t('packet_monitor.debug_stream.col_summary', 'Readable Summary')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {logs.map((row) => {
+                    const explain = explainDebugPacket(row, t);
+                    const rowReasons = row.debug_reason ? row.debug_reason.split(',').filter(Boolean) : [];
+                    const isSelected = selectedLog?.id === row.id;
+                    return (
+                      <tr
+                        key={row.id}
+                        className={`${styles.row} ${isSelected ? styles.selectedRow : ''}`}
+                        onClick={() => setSelectedLog(isSelected ? null : row)}
+                      >
+                        <td>{formatPacketDateColumn(row.timestamp, dateFormat, t('packet_monitor.today', 'Today'))}</td>
+                        <td>{formatPacketTimestamp(row.timestamp, timeFormat)}</td>
+                        <td>
+                          <span
+                            className={`${styles.badge} ${styles.clickableBadge} ${getAirBadgeClass(row.air_kind)}`}
+                            title={
+                              explain.travelsOverAir
+                                ? t('packet_monitor.inspector.over_air', 'RF Airwaves')
+                                : t('packet_monitor.inspector.local_link', 'Local USB / TCP')
+                            }
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (row.air_kind) {
+                                setFilters((f) => ({ ...f, air_kind: row.air_kind as DebugAirKindFilter }));
+                              }
+                            }}
+                          >
+                            {getAirKindLabel(row.air_kind, t)}
+                          </span>
+                        </td>
+                        <td>
+                          <span
+                            className={`${styles.badge} ${styles.clickableBadge}`}
+                            title={explain.whatItIs}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setFilters((f) => ({ ...f, frame_type: row.frame_type }));
+                            }}
+                          >
+                            {row.frame_type}
+                          </span>
+                        </td>
+                        <td>{renderStatusOrLevel(row)}</td>
+                        <td>
+                          <span
+                            className={row.portnum != null || row.log_source ? styles.clickableBadge : undefined}
+                            title={`${explain.title}: ${explain.whatItIs}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (row.portnum != null) {
+                                setFilters((f) => ({ ...f, portnum: row.portnum ?? undefined }));
+                              } else if (row.log_source) {
+                                setFilters((f) => ({ ...f, log_source: row.log_source ?? undefined }));
+                              }
+                            }}
+                          >
+                            {row.portnum_name ?? row.log_source ?? '-'}
+                          </span>
+                        </td>
+                        <td>{row.rx_snr != null ? row.rx_snr.toFixed(1) : '-'}</td>
+                        <td>{row.rx_rssi != null ? row.rx_rssi : '-'}</td>
+                        <td>{row.hops_used != null ? row.hops_used : '-'}</td>
+                        <td className={styles.summaryCell} title={`${explain.title} — ${row.summary}`}>
+                          {rowReasons.map((r) => (
+                            <span
+                              key={r}
+                              className={styles.reasonTag}
+                              title={explainDebugReason(r, t)}
+                            >
+                              {shortReasonTag(r)}
+                            </span>
+                          ))}
+                          {row.summary}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+
+              {logs.length < total && (
+                <div className={styles.loadMoreBar}>
+                  <button
+                    type="button"
+                    className={styles.loadMoreBtn}
+                    onClick={handleLoadMore}
+                    disabled={loadingMore}
+                  >
+                    {loadingMore
+                      ? t('packet_monitor.loading_more', 'Loading more…')
+                      : t('packet_monitor.debug_stream.load_more', {
+                          shown: logs.length,
+                          total,
+                          defaultValue: 'Load more ({{shown}} / {{total}})',
+                        })}
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+
+        {selectedLog && (
+          <DebugPacketInspector
+            log={selectedLog}
+            onClose={() => setSelectedLog(null)}
+            onFilterNode={(nodeNum) =>
+              setFilters((f) => ({ ...f, node: nodeNum, air_kind: undefined }))
+            }
+            onFilterPortnum={(portnum) =>
+              setFilters((f) => ({ ...f, portnum }))
+            }
+            onTracePacketId={(packetId) =>
+              setFilters((f) => ({
+                ...f,
+                correlate_id: packetId,
+                air_kind: undefined,
+                sort_by: 'timestamp',
+                sort: 'asc',
+              }))
+            }
+          />
         )}
       </div>
-
-      {selectedLog &&
-        createPortal(
-          <div className="packet-detail-modal" onClick={() => setSelectedLog(null)}>
-            <div className="packet-detail-content" onClick={(e) => e.stopPropagation()}>
-              <div className="packet-detail-header">
-                <h4>{t('packet_monitor.debug_stream.detail_title', 'Debug Frame Details')}</h4>
-                <button className="close-btn" onClick={() => setSelectedLog(null)} aria-label={t('common.close')}>
-                  ×
-                </button>
-              </div>
-              <div className="packet-detail-body">
-                <div className="packet-detail-fields">
-                  <div className="detail-row">
-                    <span className="detail-label">{t('packet_monitor.debug_stream.field_timestamp', 'Timestamp')}</span>
-                    <span className="detail-value">{new Date(selectedLog.timestamp).toLocaleString()} ({new Date(selectedLog.timestamp).toISOString()})</span>
-                  </div>
-                  <div className="detail-row">
-                    <span className="detail-label">{t('packet_monitor.debug_stream.field_direction', 'Direction')}</span>
-                    <span className="detail-value">{selectedLog.direction.toUpperCase()}</span>
-                  </div>
-                  <div className="detail-row">
-                    <span className="detail-label">{t('packet_monitor.debug_stream.field_frame', 'Frame Type')}</span>
-                    <span className="detail-value">{selectedLog.frame_type}</span>
-                  </div>
-                  {selectedLog.portnum_name && (
-                    <div className="detail-row">
-                      <span className="detail-label">{t('packet_monitor.debug_stream.field_portnum', 'PortNum')}</span>
-                      <span className="detail-value">
-                        {selectedLog.portnum_name}{selectedLog.portnum != null ? ` (${selectedLog.portnum})` : ''}
-                      </span>
-                    </div>
-                  )}
-                  {selectedLog.decrypt_status && (
-                    <div className="detail-row">
-                      <span className="detail-label">{t('packet_monitor.debug_stream.field_decryption', 'Decryption')}</span>
-                      <span className="detail-value">
-                        {selectedLog.decrypt_status}
-                        {typeof (selectedParsed?.decryption as Record<string, unknown> | undefined)?.channel_name === 'string'
-                          ? ` (${String((selectedParsed?.decryption as Record<string, unknown>).channel_name)})`
-                          : ''}
-                      </span>
-                    </div>
-                  )}
-                  {formatEndpoint(selectedParsed?.from) && (
-                    <div className="detail-row">
-                      <span className="detail-label">{t('packet_monitor.column.from')}</span>
-                      <span className="detail-value">{formatEndpoint(selectedParsed?.from)}</span>
-                    </div>
-                  )}
-                  {formatEndpoint(selectedParsed?.to) && (
-                    <div className="detail-row">
-                      <span className="detail-label">{t('packet_monitor.column.to')}</span>
-                      <span className="detail-value">{formatEndpoint(selectedParsed?.to)}</span>
-                    </div>
-                  )}
-                  {selectedLog.level_name && (
-                    <div className="detail-row">
-                      <span className="detail-label">{t('packet_monitor.debug_stream.col_level', 'Level')}</span>
-                      <span className="detail-value">{selectedLog.level_name} ({selectedLog.level})</span>
-                    </div>
-                  )}
-                  {selectedLog.log_source && (
-                    <div className="detail-row">
-                      <span className="detail-label">{t('packet_monitor.debug_stream.col_source', 'Thread')}</span>
-                      <span className="detail-value">{selectedLog.log_source}</span>
-                    </div>
-                  )}
-                  {selectedLog.from_radio_id != null && (
-                    <div className="detail-row">
-                      <span className="detail-label">FromRadio ID</span>
-                      <span className="detail-value">{selectedLog.from_radio_id}</span>
-                    </div>
-                  )}
-                  <div className="detail-row detail-row-full">
-                    <span className="detail-label">{t('packet_monitor.debug_stream.field_summary', 'Readable Summary')}</span>
-                    <pre className="detail-value-json">{selectedLog.summary}</pre>
-                  </div>
-                  {selectedParsed?.decoded_payload !== undefined && selectedParsed?.decoded_payload !== null && (
-                    <div className="detail-row detail-row-full">
-                      <span className="detail-label">{t('packet_monitor.debug_stream.field_decoded_payload', 'Decoded Payload')}</span>
-                      <pre className="detail-value-json">
-                        {typeof selectedParsed.decoded_payload === 'string'
-                          ? selectedParsed.decoded_payload
-                          : JSON.stringify(selectedParsed.decoded_payload, null, 2)}
-                      </pre>
-                    </div>
-                  )}
-                  {selectedLog.details_json && (
-                    <div className="detail-row detail-row-full">
-                      <div className={styles.modalSubHeader}>
-                        <span className="detail-label">
-                          {t('packet_monitor.debug_stream.field_details_json', 'Structured Details (Secrets Redacted)')}
-                        </span>
-                        <button type="button" className={styles.copyBtn} onClick={handleCopyJson}>
-                          {copiedJson ? <Check size={12} /> : <Copy size={12} />}
-                          <span>{copiedJson ? t('common.copied', 'Copied') : t('common.copy', 'Copy JSON')}</span>
-                        </button>
-                      </div>
-                      <pre className="detail-value-json">
-                        {selectedParsed ? JSON.stringify(selectedParsed, null, 2) : selectedLog.details_json}
-                      </pre>
-                    </div>
-                  )}
-                  {selectedLog.raw_hex && (
-                    <div className="detail-row detail-row-full">
-                      <details className={styles.rawDetails}>
-                        <summary className={styles.rawSummary}>
-                          {t('packet_monitor.debug_stream.field_raw_hex', 'Raw Wire Hex')} ({Math.floor(selectedLog.raw_hex.length / 2)} bytes)
-                        </summary>
-                        <pre className="detail-value-json">{selectedLog.raw_hex}</pre>
-                      </details>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-          </div>,
-          document.body
-        )}
     </div>
   );
 };

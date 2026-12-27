@@ -257,6 +257,7 @@ import { migration as meshcoreRoomLoginOkAtMigration, runMigration237Postgres, r
 import { migration as addPacketLogDebugOnlyMigration, runMigration238Postgres, runMigration238Mysql } from '../server/migrations/238_add_packet_log_debug_only.js';
 import { migration as createRadioDebugLogMigration, runMigration239Postgres, runMigration239Mysql } from '../server/migrations/239_create_radio_debug_log.js';
 import { migration as addRadioDebugLogMetadataMigration, runMigration240Postgres, runMigration240Mysql } from '../server/migrations/240_add_radio_debug_log_metadata.js';
+import { migration as addRadioDebugLogAirAndMetricsMigration, runMigration241Postgres, runMigration241Mysql } from '../server/migrations/241_add_radio_debug_log_air_and_metrics.js';
 import { migration as refileMeshcoreMqttSlotChannelsMigration, runMigration228Postgres, runMigration228Mysql } from '../server/migrations/228_refile_meshcore_mqtt_slot_channels.js';
 import { migration as meshcoreNeighborWatchMigration, runMigration230Postgres, runMigration230Mysql } from '../server/migrations/230_add_meshcore_neighbor_watch.js';
 
@@ -3864,4 +3865,17 @@ registry.register({
   sqlite: (db) => addRadioDebugLogMetadataMigration.up(db),
   postgres: (client) => runMigration240Postgres(client),
   mysql: (pool) => runMigration240Mysql(pool),
+});
+
+// ---------------------------------------------------------------------------
+// Migration 241: Airwaves origin, RF metrics & correlation IDs on `radio_debug_log`.
+// ---------------------------------------------------------------------------
+
+registry.register({
+  number: 241,
+  name: 'add_radio_debug_log_air_and_metrics',
+  settingsKey: 'migration_241_add_radio_debug_log_air_and_metrics',
+  sqlite: (db) => addRadioDebugLogAirAndMetricsMigration.up(db),
+  postgres: (client) => runMigration241Postgres(client),
+  mysql: (pool) => runMigration241Mysql(pool),
 });

@@ -39,6 +39,66 @@
   color: var(--color-bg);
 }
 
+.triageBar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 16px;
+  background: var(--color-bg);
+  border-bottom: 1px solid var(--color-surface-active);
+  flex-wrap: wrap;
+}
+
+.triageChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-surface-active);
+  background: var(--color-bg-raised);
+  color: var(--color-text-subtle);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.triageChip:hover {
+  border-color: var(--color-accent);
+  color: var(--color-text);
+}
+
+.triageChipActive {
+  border-color: var(--color-accent);
+  background: var(--color-accent);
+  color: var(--color-bg);
+  font-weight: 600;
+}
+
+.triageChipActive:hover {
+  color: var(--color-bg);
+}
+
+.triageCount {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+.correlateChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-warning);
+  background: var(--color-bg-raised);
+  color: var(--color-warning);
+  font-size: 12px;
+  cursor: pointer;
+  margin-left: auto;
+}
+
 .filters {
   display: flex;
   gap: 8px;
@@ -73,71 +133,22 @@
   font-size: 12px;
 }
 
-.sortableTh {
-  cursor: pointer;
-  user-select: none;
-}
-
-.sortableTh:hover {
-  color: var(--color-accent);
-}
-
-.sortHeaderContent {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.badgeServer {
-  color: var(--color-success);
-  border-color: var(--color-success);
-}
-
-.badgeEncrypted {
-  color: var(--color-warning);
-  border-color: var(--color-warning);
-}
-
-.modalSubHeader {
+.splitBody {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
 }
 
-.copyBtn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 8px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--color-surface-active);
-  background: var(--color-bg);
-  color: var(--color-text-subtle);
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.copyBtn:hover {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
-}
-
-.rawDetails {
-  width: 100%;
-  font-size: 12px;
-  color: var(--color-text-subtle);
-}
-
-.rawSummary {
-  cursor: pointer;
-  padding: 4px 0;
-  font-weight: 600;
+@media (max-width: 960px) {
+  .splitBody {
+    flex-direction: column;
+  }
 }
 
 .tableWrap {
   flex: 1;
+  min-width: 0;
   overflow: auto;
 }
 
@@ -173,6 +184,21 @@
   text-overflow: ellipsis;
 }
 
+.sortableTh {
+  cursor: pointer;
+  user-select: none;
+}
+
+.sortableTh:hover {
+  color: var(--color-accent);
+}
+
+.sortHeaderContent {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .row {
   cursor: pointer;
 }
@@ -181,8 +207,12 @@
   background: var(--color-bg-sunken);
 }
 
+.selectedRow {
+  background: var(--color-surface-active);
+}
+
 .summaryCell {
-  max-width: 520px;
+  max-width: 480px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -196,6 +226,50 @@
   font-weight: 600;
   border: 1px solid var(--color-surface-active);
   background: var(--color-bg-sunken);
+}
+
+.clickableBadge {
+  cursor: pointer;
+}
+
+.clickableBadge:hover {
+  border-color: var(--color-accent);
+}
+
+.airRxBadge {
+  color: var(--color-success);
+  border-color: var(--color-success);
+}
+
+.airTxBadge {
+  color: var(--color-warning);
+  border-color: var(--color-warning);
+}
+
+.airMqttBadge {
+  color: var(--color-accent);
+  border-color: var(--color-accent);
+}
+
+.airReplayBadge {
+  color: var(--color-text-subtle);
+  opacity: 0.78;
+}
+
+.airLocalBadge {
+  color: var(--color-text-subtle);
+  opacity: 0.72;
+}
+
+.reasonTag {
+  display: inline-block;
+  margin-right: 5px;
+  padding: 0 4px;
+  border-radius: var(--radius-sm);
+  font-size: 10px;
+  font-weight: 600;
+  border: 1px solid var(--color-surface-active);
+  color: var(--color-text-subtle);
 }
 
 .levelError {
@@ -217,6 +291,16 @@
   color: var(--color-text-subtle);
 }
 
+.badgeServer {
+  color: var(--color-success);
+  border-color: var(--color-success);
+}
+
+.badgeEncrypted {
+  color: var(--color-warning);
+  border-color: var(--color-warning);
+}
+
 .dirTx {
   color: var(--color-warning);
   font-weight: 600;
@@ -225,6 +309,47 @@
 .dirRx {
   color: var(--color-success);
   font-weight: 600;
+}
+
+.copyBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-surface-active);
+  background: var(--color-bg);
+  color: var(--color-text-subtle);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.copyBtn:hover {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+.loadMoreBar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  border-top: 1px solid var(--color-surface-active);
+}
+
+.loadMoreBtn {
+  padding: 6px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-accent);
+  background: transparent;
+  color: var(--color-accent);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.loadMoreBtn:hover:not(:disabled) {
+  background: var(--color-accent);
+  color: var(--color-bg);
 }
 
 .empty {
@@ -251,24 +376,25 @@
 }
 
 .tabBtnActive {
-  background: var(--color-accent);
   border-color: var(--color-accent);
-  color: var(--color-bg);
+  color: var(--color-accent);
+  background: var(--color-bg-raised);
   font-weight: 600;
 }
 
 .debugActiveBtn {
-  border-color: var(--color-warning);
   color: var(--color-warning);
+  border-color: var(--color-warning);
 }
 
 .debugBadge {
   display: inline-block;
-  margin-left: 4px;
+  margin-left: 6px;
   padding: 0 4px;
   border-radius: var(--radius-sm);
   font-size: 10px;
   font-weight: 600;
-  border: 1px solid var(--color-warning);
   color: var(--color-warning);
+  border: 1px solid var(--color-warning);
+  vertical-align: middle;
 }

@@ -453,6 +453,13 @@ export interface DbRadioDebugLog {
   from_node?: number | null;
   to_node?: number | null;
   decrypt_status?: string | null;
+  air_kind?: string | null;
+  packet_id?: number | null;
+  request_id?: number | null;
+  rx_snr?: number | null;
+  rx_rssi?: number | null;
+  hops_used?: number | null;
+  debug_reason?: string | null;
   summary: string;
   details_json?: string | null;
   raw_hex?: string | null;

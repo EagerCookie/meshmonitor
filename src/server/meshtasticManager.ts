@@ -2941,6 +2941,9 @@ class MeshtasticManager implements ISourceManager {
       const toLabel = await this.resolveDebugNodeLabel(destination);
       const fromDisplay = localLabel ? `${localLabel} (${localNodeId})` : localNodeId;
       const toDisplay = toLabel ? `${toLabel} (${toNodeId})` : toNodeId;
+      const debugReasonsOut = Array.isArray(metadata.debug_reasons)
+        ? metadata.debug_reasons.filter((r): r is string => typeof r === 'string')
+        : [];
       void radioDebugLogService.logEntry({
         sourceId: this.sourceId,
         timestamp: Date.now(),
@@ -2954,6 +2957,10 @@ class MeshtasticManager implements ISourceManager {
         from_node: localNodeNum,
         to_node: destination,
         decrypt_status: 'tx',
+        air_kind: isDebugOnly ? 'local' : 'air_tx',
+        packet_id: typeof metadata.packetId === 'number' ? metadata.packetId >>> 0 : null,
+        request_id: typeof metadata.requestId === 'number' ? metadata.requestId >>> 0 : null,
+        debug_reason: debugReasonsOut.length > 0 ? debugReasonsOut.join(',').slice(0, 128) : null,
         summary: `TX [${portnumName}] ${fromDisplay} -> ${toDisplay} (ch=${channel}): ${payloadPreview}`.substring(0, 480),
         details_json: safeJson({ portnum, portnum_name: portnumName, from: localNodeId, destination: toNodeId, channel, payloadPreview, ...metadata }),
       });
@@ -3011,6 +3018,10 @@ class MeshtasticManager implements ISourceManager {
         from_node: formatted.from_node ?? null,
         to_node: formatted.to_node ?? null,
         decrypt_status: formatted.decrypt_status ?? 'tx',
+        air_kind: formatted.air_kind ?? null,
+        packet_id: formatted.packet_id ?? null,
+        request_id: formatted.request_id ?? null,
+        debug_reason: formatted.debug_reason ?? null,
         summary: formatted.summary,
         details_json: formatted.details_json,
         raw_hex: Buffer.from(data).toString('hex'),
@@ -5526,6 +5537,13 @@ class MeshtasticManager implements ISourceManager {
             from_node: formatted.from_node ?? null,
             to_node: formatted.to_node ?? null,
             decrypt_status: formatted.decrypt_status ?? null,
+            air_kind: formatted.air_kind ?? null,
+            packet_id: formatted.packet_id ?? null,
+            request_id: formatted.request_id ?? null,
+            rx_snr: formatted.rx_snr ?? null,
+            rx_rssi: formatted.rx_rssi ?? null,
+            hops_used: formatted.hops_used ?? null,
+            debug_reason: formatted.debug_reason ?? null,
             summary: formatted.summary,
             details_json: formatted.details_json,
             raw_hex: Buffer.from(data).toString('hex'),
@@ -7354,6 +7372,13 @@ class MeshtasticManager implements ISourceManager {
             from_node: debugEntry.from_node ?? null,
             to_node: debugEntry.to_node ?? null,
             decrypt_status: debugEntry.decrypt_status ?? null,
+            air_kind: debugEntry.air_kind ?? null,
+            packet_id: debugEntry.packet_id ?? null,
+            request_id: debugEntry.request_id ?? null,
+            rx_snr: debugEntry.rx_snr ?? null,
+            rx_rssi: debugEntry.rx_rssi ?? null,
+            hops_used: debugEntry.hops_used ?? null,
+            debug_reason: debugEntry.debug_reason ?? null,
             summary: debugEntry.summary,
             details_json: debugEntry.details_json,
             raw_hex: context?.rawWireHex ?? null,

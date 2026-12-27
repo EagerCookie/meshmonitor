@@ -48,6 +48,7 @@ import {
   PacketLogRepository,
   RadioDebugLogRepository,
   type RadioDebugLogFilterOptions,
+  type RadioDebugSummaryCounts,
   KeyRepairRepository,
   ChannelDatabaseRepository,
   IgnoredNodesRepository,
@@ -5042,6 +5043,10 @@ class DatabaseService {
 
   async getRadioDebugLogCountAsync(options: RadioDebugLogFilterOptions = {}): Promise<number> {
     return this.radioDebugLog.getLogCount(options);
+  }
+
+  async getRadioDebugSummaryCountsAsync(sourceId?: string): Promise<RadioDebugSummaryCounts> {
+    return this.radioDebugLog.getSummaryCounts(sourceId);
   }
 
   async getDistinctRadioDebugFrameTypesAsync(sourceId?: string): Promise<string[]> {

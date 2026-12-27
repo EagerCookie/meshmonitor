@@ -21,10 +21,18 @@ import { runTrafficReplay, TrafficReplayUnavailableError } from '../services/tra
 import { loadMqttConsentHiddenSet, dropPacketsNamingHiddenNodes } from '../utils/mqttConsentVisibility.js';
 import type { PacketVisibility } from '../../db/repositories/packetLog.js';
 import type {
+  DebugAirKindFilter,
   DebugDecryptStatusFilter,
   DebugFrameCategory,
+  DebugSortField,
   RadioDebugLogFilterOptions,
 } from '../../db/repositories/radioDebugLog.js';
+
+const VALID_DEBUG_AIR_KINDS = new Set<string>(['air_rx', 'air_tx', 'mqtt', 'replay', 'local', 'airwaves', 'issues']);
+const VALID_DEBUG_SORT_FIELDS = new Set<string>([
+  'timestamp', 'air_kind', 'level', 'frame_type', 'direction',
+  'from_node', 'portnum', 'decrypt_status', 'rx_snr', 'rx_rssi', 'hops_used', 'packet_id',
+]);
 
 /** Normalize a `since` timestamp to milliseconds (auto-detect seconds vs ms) */
 function normalizeSinceToMs(value: string): number {
@@ -60,6 +68,18 @@ function parseDebugLogFilters(req: express.Request, sourceId?: string): RadioDeb
     rawDecrypt === 'node' || rawDecrypt === 'server' || rawDecrypt === 'encrypted' || rawDecrypt === 'decoded' || rawDecrypt === 'tx'
       ? rawDecrypt
       : undefined;
+  const rawAirKind = typeof req.query.air_kind === 'string' ? req.query.air_kind : undefined;
+  const air_kind: DebugAirKindFilter | undefined =
+    rawAirKind && VALID_DEBUG_AIR_KINDS.has(rawAirKind) ? (rawAirKind as DebugAirKindFilter) : undefined;
+  const debug_reason = typeof req.query.debug_reason === 'string' && req.query.debug_reason.trim()
+    ? req.query.debug_reason.trim().slice(0, 64)
+    : undefined;
+  const correlate_raw = req.query.correlate_id !== undefined && req.query.correlate_id !== ''
+    ? parseInt(req.query.correlate_id as string, 10)
+    : undefined;
+  const rawSortBy = typeof req.query.sort_by === 'string' ? req.query.sort_by : undefined;
+  const sort_by: DebugSortField | undefined =
+    rawSortBy && VALID_DEBUG_SORT_FIELDS.has(rawSortBy) ? (rawSortBy as DebugSortField) : undefined;
   const since = req.query.since ? normalizeSinceToMs(req.query.since as string) : undefined;
   const until = req.query.until ? normalizeSinceToMs(req.query.until as string) : undefined;
   const sort: 'asc' | 'desc' | undefined = req.query.sort === 'asc' ? 'asc' : req.query.sort === 'desc' ? 'desc' : undefined;
@@ -71,15 +91,19 @@ function parseDebugLogFilters(req: express.Request, sourceId?: string): RadioDeb
     sourceId,
     frame_type,
     frame_category,
+    air_kind,
     direction,
     min_level: Number.isFinite(min_level_raw as number) ? min_level_raw : undefined,
     log_source,
     portnum: Number.isFinite(portnum_raw as number) ? portnum_raw : undefined,
     node: Number.isFinite(node_raw as number) ? node_raw : undefined,
     decrypt_status,
+    debug_reason,
+    correlate_id: Number.isFinite(correlate_raw as number) ? correlate_raw : undefined,
     since,
     until,
     sort,
+    sort_by,
     search,
   };
 }
@@ -756,12 +780,13 @@ router.get('/debug-logs', requirePacketPermissions, async (req, res) => {
     const sourceId = authReq.scopedSourceId;
     const filterOpts = parseDebugLogFilters(req, sourceId);
 
-    const [logs, total, frameTypes, enabled, maxAgeHours] = await Promise.all([
+    const [logs, total, frameTypes, enabled, maxAgeHours, counts] = await Promise.all([
       radioDebugLogService.getLogsAsync({ ...filterOpts, offset, limit }),
       radioDebugLogService.getLogCountAsync(filterOpts),
       radioDebugLogService.getDistinctFrameTypesAsync(sourceId),
       radioDebugLogService.isEnabled(),
       radioDebugLogService.getMaxAgeHours(),
+      radioDebugLogService.getSummaryCountsAsync(sourceId),
     ]);
 
     const rawMgr = sourceId
@@ -782,6 +807,7 @@ router.get('/debug-logs', requirePacketPermissions, async (req, res) => {
       maxAgeHours,
       enabled,
       frameTypes,
+      counts,
       nodeDebugLogApiEnabled,
     });
   } catch (error) {

@@ -295,6 +295,8 @@ export function formatRichPayloadPreview(
   }
 }
 
+export type DebugAirKind = 'air_rx' | 'air_tx' | 'mqtt' | 'replay' | 'local';
+
 export interface FormattedDebugEntry {
   frame_type: string;
   level: number | null;
@@ -305,6 +307,13 @@ export interface FormattedDebugEntry {
   from_node?: number | null;
   to_node?: number | null;
   decrypt_status?: string | null;
+  air_kind?: DebugAirKind | null;
+  packet_id?: number | null;
+  request_id?: number | null;
+  rx_snr?: number | null;
+  rx_rssi?: number | null;
+  hops_used?: number | null;
+  debug_reason?: string | null;
   summary: string;
   details_json: string;
 }
@@ -448,6 +457,21 @@ export function formatMeshPacketDebugEntry(input: MeshPacketDebugInput): Formatt
     ...(input.debugReasons && input.debugReasons.length > 0 ? { debug_reasons: input.debugReasons } : {}),
   };
 
+  const hopsUsedNum = input.hopStart != null && input.hopLimit != null && input.hopStart >= input.hopLimit
+    ? input.hopStart - input.hopLimit
+    : null;
+  const reasons = input.debugReasons ?? [];
+  let airKind: DebugAirKind = 'air_rx';
+  if (reasons.includes('nodedb_replay')) {
+    airKind = 'replay';
+  } else if (reasons.includes('local_admin_routing') || reasons.includes('phantom_internal')) {
+    airKind = 'local';
+  } else if (input.direction === 'tx') {
+    airKind = 'air_tx';
+  } else if (input.viaMqtt === true || input.transportMechanism === 5) {
+    airKind = 'mqtt';
+  }
+
   return {
     frame_type: 'meshPacket',
     level: input.isEncrypted ? 30 : 20,
@@ -458,6 +482,13 @@ export function formatMeshPacketDebugEntry(input: MeshPacketDebugInput): Formatt
     from_node: input.fromNum,
     to_node: input.toNum ?? null,
     decrypt_status: decryptStatus,
+    air_kind: airKind,
+    packet_id: input.packetId != null ? Number(input.packetId) >>> 0 : null,
+    request_id: (input.requestId ?? input.replyId) != null ? Number(input.requestId ?? input.replyId) >>> 0 : null,
+    rx_snr: input.rxSnr != null && Number.isFinite(Number(input.rxSnr)) ? Number(input.rxSnr) : null,
+    rx_rssi: input.rxRssi != null && Number.isFinite(Number(input.rxRssi)) ? Math.round(Number(input.rxRssi)) : null,
+    hops_used: hopsUsedNum,
+    debug_reason: reasons.length > 0 ? reasons.join(',').slice(0, 128) : null,
     summary,
     details_json: safeJson(structured),
   };
@@ -491,6 +522,9 @@ export function formatToRadioDebugEntry(input: ToRadioDebugInput): FormattedDebu
     const toDisplay = formatNodeDisplay(toNum, input.toNodeLabel);
     const ch = pkt.channel ?? 0;
 
+    const isSelfOnly = input.label === 'LocalAdminPacket' || (fromNum !== 0 && fromNum === toNum);
+    const reqId = decoded?.requestId ?? decoded?.replyId ?? null;
+
     return {
       frame_type: 'toRadio',
       level: 20,
@@ -501,6 +535,9 @@ export function formatToRadioDebugEntry(input: ToRadioDebugInput): FormattedDebu
       from_node: fromNum || null,
       to_node: toNum,
       decrypt_status: 'tx',
+      air_kind: isSelfOnly ? 'local' : 'air_tx',
+      packet_id: pkt.id != null ? Number(pkt.id) >>> 0 : null,
+      request_id: reqId != null ? Number(reqId) >>> 0 : null,
       summary: `TX [${portnumName}] ${fromDisplay} -> ${toDisplay} (ch=${String(ch)}): ${preview}`.substring(0, 480),
       details_json: safeJson({
         label: input.label ?? null,
@@ -528,6 +565,7 @@ export function formatToRadioDebugEntry(input: ToRadioDebugInput): FormattedDebu
       level_name: 'DEBUG',
       log_source: 'ToRadio',
       decrypt_status: 'tx',
+      air_kind: 'local',
       summary: `TX WantConfigId nonce=${String(obj.wantConfigId)}`,
       details_json: safeJson(sanitized),
     };
@@ -540,6 +578,7 @@ export function formatToRadioDebugEntry(input: ToRadioDebugInput): FormattedDebu
       level_name: 'TRACE',
       log_source: 'ToRadio',
       decrypt_status: 'tx',
+      air_kind: 'local',
       summary: 'TX Heartbeat',
       details_json: safeJson(sanitized),
     };
@@ -552,6 +591,7 @@ export function formatToRadioDebugEntry(input: ToRadioDebugInput): FormattedDebu
     level_name: 'DEBUG',
     log_source: 'ToRadio',
     decrypt_status: 'tx',
+    air_kind: 'local',
     summary: input.label
       ? `TX ${input.label}`
       : `TX ToRadio (${keys.join(', ') || `${input.byteLength ?? 0} bytes`})`,
@@ -629,6 +669,8 @@ export function formatFromRadioDebugEntry(
       level: 10,
       level_name: 'DEBUG',
       log_source: 'QueueStatus',
+      air_kind: 'local',
+      packet_id: obj?.meshPacketId != null ? Number(obj.meshPacketId) >>> 0 : null,
       summary: `Queue free=${String(obj?.free ?? '?')}/${String(obj?.maxlen ?? '?')} res=${String(obj?.res ?? 0)} pkt=0x${((Number(obj?.meshPacketId ?? 0)) >>> 0).toString(16)}`,
       details_json,
     };
@@ -641,6 +683,8 @@ export function formatFromRadioDebugEntry(
       level,
       level_name: getLogRecordLevelName(level),
       log_source: 'ClientNotification',
+      air_kind: 'local',
+      request_id: obj?.replyId != null ? Number(obj.replyId) >>> 0 : null,
       summary: stripAnsiCodes(String(obj?.message || '[ClientNotification]')).substring(0, 480),
       details_json,
     };
@@ -653,6 +697,7 @@ export function formatFromRadioDebugEntry(
       level: 10,
       level_name: 'DEBUG',
       log_source: 'MqttProxy',
+      air_kind: 'mqtt',
       summary: `MQTT Proxy topic="${String(obj?.topic ?? '')}" (${len} B${obj?.retained ? ', retained' : ''})`,
       details_json,
     };

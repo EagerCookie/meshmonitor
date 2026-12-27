@@ -292,15 +292,19 @@ function appendDebugLogFilterParams(params: URLSearchParams, filters?: RadioDebu
   if (filters.sourceId) params.append('sourceId', filters.sourceId);
   if (filters.frame_type) params.append('frame_type', filters.frame_type);
   if (filters.frame_category) params.append('frame_category', filters.frame_category);
+  if (filters.air_kind) params.append('air_kind', filters.air_kind);
   if (filters.direction) params.append('direction', filters.direction);
   if (filters.min_level !== undefined) params.append('min_level', filters.min_level.toString());
   if (filters.log_source) params.append('log_source', filters.log_source);
   if (filters.portnum !== undefined) params.append('portnum', filters.portnum.toString());
   if (filters.node !== undefined) params.append('node', filters.node.toString());
   if (filters.decrypt_status) params.append('decrypt_status', filters.decrypt_status);
+  if (filters.debug_reason) params.append('debug_reason', filters.debug_reason);
+  if (filters.correlate_id !== undefined) params.append('correlate_id', filters.correlate_id.toString());
   if (filters.since !== undefined) params.append('since', filters.since.toString());
   if (filters.until !== undefined) params.append('until', filters.until.toString());
   if (filters.sort) params.append('sort', filters.sort);
+  if (filters.sort_by) params.append('sort_by', filters.sort_by);
   if (filters.search) params.append('search', filters.search);
 }
 

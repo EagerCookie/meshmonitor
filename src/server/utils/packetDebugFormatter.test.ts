@@ -109,6 +109,11 @@ describe('packetDebugFormatter', () => {
     });
     expect(entry.frame_type).toBe('meshPacket');
     expect(entry.decrypt_status).toBe('server');
+    expect(entry.air_kind).toBe('air_rx');
+    expect(entry.packet_id).toBe(0x1234);
+    expect(entry.rx_snr).toBe(8.5);
+    expect(entry.rx_rssi).toBe(-72);
+    expect(entry.hops_used).toBe(1);
     expect(entry.portnum).toBe(PortNum.TEXT_MESSAGE_APP);
     expect(entry.portnum_name).toBe('TEXT_MESSAGE_APP');
     expect(entry.from_node).toBe(0x11223344);
@@ -118,6 +123,33 @@ describe('packetDebugFormatter', () => {
     const parsed = JSON.parse(entry.details_json);
     expect(parsed.decryption.channel_name).toBe('OpsChannel');
     expect(parsed.decoded_payload).toBe('Hello mesh!');
+  });
+
+  it('classifies NodeDB replays as replay and local admin/phantom as local', () => {
+    const replayEntry = formatMeshPacketDebugEntry({
+      packetId: 55,
+      fromNum: 0x11223344,
+      toNum: 0xffffffff,
+      portnum: PortNum.POSITION_APP,
+      portnumName: 'POSITION_APP',
+      isEncrypted: false,
+      decryptedBy: 'node',
+      debugReasons: ['nodedb_replay'],
+    });
+    expect(replayEntry.air_kind).toBe('replay');
+    expect(replayEntry.debug_reason).toBe('nodedb_replay');
+
+    const localEntry = formatMeshPacketDebugEntry({
+      packetId: 56,
+      fromNum: 0x11223344,
+      toNum: 0x11223344,
+      portnum: PortNum.ADMIN_APP,
+      portnumName: 'ADMIN_APP',
+      isEncrypted: false,
+      decryptedBy: 'node',
+      debugReasons: ['local_admin_routing'],
+    });
+    expect(localEntry.air_kind).toBe('local');
   });
 
   it('formats ToRadio outgoing packet entries readably', () => {
@@ -131,6 +163,8 @@ describe('packetDebugFormatter', () => {
     });
     expect(entry.frame_type).toBe('toRadio');
     expect(entry.decrypt_status).toBe('tx');
+    expect(entry.air_kind).toBe('air_tx');
+    expect(entry.packet_id).toBe(99);
     expect(entry.from_node).toBe(0x11223344);
     expect(entry.to_node).toBe(0x55667788);
     expect(entry.summary).toContain('MyNode (!11223344) -> PeerNode (!55667788)');
