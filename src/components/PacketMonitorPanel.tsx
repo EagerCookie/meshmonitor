@@ -758,6 +758,28 @@ const PacketMonitorPanel: React.FC<PacketMonitorPanelProps> = ({ onClose, onNode
         )}
 
         <div className="packet-table-container" ref={parentRef}>
+          {captureEnabled === false && (
+            <div className={debugStyles.banner}>
+              <span className={debugStyles.bannerWarn}>
+                {t(
+                  'packet_monitor.capture_disabled_banner',
+                  'Network Packet Capture is currently OFF. Enable it to record incoming/outgoing mesh packets in the Packets tab.'
+                )}
+              </span>
+              {canWriteSettings && (
+                <button
+                  type="button"
+                  className={debugStyles.bannerBtn}
+                  onClick={handleToggleCapture}
+                  disabled={togglingCapture}
+                >
+                  {togglingCapture
+                    ? t('common.saving', 'Saving…')
+                    : t('packet_monitor.enable_capture_btn', 'Enable Packet Capture')}
+                </button>
+              )}
+            </div>
+          )}
           {rateLimitError && (
             <div
               className="rate-limit-warning"

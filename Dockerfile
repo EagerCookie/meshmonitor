@@ -65,11 +65,11 @@ COPY public ./public
 # Build the React application first (always for root, will be rewritten at runtime)
 # Vite clears dist directory, so this must come before server build
 RUN --mount=type=cache,target=/app/node_modules/.vite \
-    npm run build
+    NODE_OPTIONS="--max-old-space-size=4096" npm run build
 
 # Build the server last so it doesn't get overwritten by Vite
 # TypeScript server build will add to dist directory without clearing it
-RUN npm run build:server
+RUN NODE_OPTIONS="--max-old-space-size=4096" npm run build:server
 
 # Drop devDependencies before node_modules is copied into the runtime image
 # (#5692). The build above needs them (tsc, vite, ...); the server never loads

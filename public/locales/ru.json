@@ -1163,6 +1163,8 @@
     "packet_monitor.debug_settings.clear_btn": "Очистить Debug-логи",
     "packet_monitor.debug_settings.confirm_clear": "Очистить все сохранённые записи Debug Stream?",
     "packet_monitor.debug_settings.cleared_count": "Удалено записей debug-логов: {{count}}.",
+    "packet_monitor.capture_disabled_banner": "Запись сетевых пакетов сейчас выключена. Включите её, чтобы входящие и исходящие mesh-пакеты отображались во вкладке Пакеты.",
+    "packet_monitor.enable_capture_btn": "Включить запись пакетов",
     "user_menu.local_account": "Локальная учетная запись",
     "user_menu.change_password": "Изменить пароль",
     "user_menu.api_token": "Токен API",

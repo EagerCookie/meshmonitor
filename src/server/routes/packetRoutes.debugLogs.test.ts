@@ -88,7 +88,7 @@ describe('packetRoutes — debug logs & include_debug filter', () => {
     expect(allRes.body.packets[0].packet_id).toBe(1);
     expect(allRes.body.packets[1].packet_id).toBe(2);
 
-    const normalRes = await agent.get(`/api/packets?sourceId=${harness.sourceA}&include_debug=false`);
+    const normalRes = await agent.get(`/api/packets?sourceId=${harness.sourceA}&include_debug=false&sort=desc`);
     expect(normalRes.status).toBe(200);
     expect(normalRes.body.packets).toHaveLength(1);
     expect(normalRes.body.packets[0].packet_id).toBe(1);

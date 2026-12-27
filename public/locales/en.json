@@ -2008,6 +2008,8 @@
   "packet_monitor.debug_settings.clear_btn": "Clear Debug Logs",
   "packet_monitor.debug_settings.confirm_clear": "Clear all stored Debug Stream entries?",
   "packet_monitor.debug_settings.cleared_count": "Cleared {{count}} debug log entries.",
+  "packet_monitor.capture_disabled_banner": "Network Packet Capture is currently OFF. Enable it to record incoming/outgoing mesh packets in the Packets tab.",
+  "packet_monitor.enable_capture_btn": "Enable Packet Capture",
   "info.about": "About",
   "info.connected_node": "Connected Node",
   "info.has_wifi": "Has WiFi",
